@@ -1,4 +1,4 @@
-# Подтверждённый current release после v0.1.0-mvp
+# v0.2.0 - подтверждённый current release
 
 ## Статус
 
