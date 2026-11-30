@@ -169,7 +169,7 @@ public sealed class OutputQualityAssurance : IOutputQualityAssurance
                     audio.ErrorMessage ?? "FFmpeg could not measure final audio quality.");
             }
 
-            if (request.ExpectedLoudnessLufs is not null
+            if (!audio.IsSilent && request.ExpectedLoudnessLufs is not null
                 && Math.Abs(audio.IntegratedLoudnessLufs!.Value - request.ExpectedLoudnessLufs.Value) > request.LoudnessToleranceLufs)
             {
                 return OutputQualityResult.Failed(
@@ -177,7 +177,7 @@ public sealed class OutputQualityAssurance : IOutputQualityAssurance
                     $"Expected loudness within {request.LoudnessToleranceLufs} LU of {request.ExpectedLoudnessLufs} LUFS, got {audio.IntegratedLoudnessLufs} LUFS.");
             }
 
-            if (request.MaximumTruePeakDbtp is decimal maximumTruePeak
+            if (!audio.IsSilent && request.MaximumTruePeakDbtp is decimal maximumTruePeak
                 && audio.TruePeakDbtp!.Value > maximumTruePeak)
             {
                 return OutputQualityResult.Failed(

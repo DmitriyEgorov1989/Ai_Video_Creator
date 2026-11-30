@@ -6,7 +6,15 @@
 
 ## Статус
 
-Проект реализует и локально принимает MVP: Telegram intake, SQLite Job store, подготовку и анализ медиа, ограниченное планирование, Remotion render, QA, упаковку и доставку MP4. Сквозной сценарий проверен на локальных acceptance media и Whisper без реального Telegram Bot API и облачного LLM.
+Проект реализует MVP и professional Reels flow: Telegram intake, SQLite Job store,
+подготовку и анализ медиа, ограниченное планирование, Remotion render, QA,
+упаковку и доставку MP4. Реальные single-source и multi-source Telegram-сценарии
+прошли Evidence V2. Current single-source flow принят для выпуска по независимо
+проверенному и доставленному MP4. Сравнение с `v0.1.0-mvp` осталось `Failed`, потому
+что baseline остановился в Planning до создания MP4; это ограничение не подменяется
+выдуманными A/B-метриками и по решению владельца не блокирует current release.
+Факты и ограничения зафиксированы в [отчёте MVP](docs/mvp-acceptance-report.md)
+и [comparison evidence](docs/issue-59-comparison-evidence.json).
 
 ## Цель MVP
 
@@ -22,7 +30,7 @@
 
 Критерий готовности MVP: из одного-пяти поддерживаемых исходников система без ручного монтажа создаёт и доставляет один технически исправный MP4.
 
-Результаты локальной приёмки и измерения ресурсов зафиксированы в [отчёте MVP](docs/mvp-acceptance-report.md).
+Результаты локальной и реальной приёмки и измерения ресурсов зафиксированы в [отчёте MVP](docs/mvp-acceptance-report.md).
 Воспроизводимые synthetic fixtures и media oracle дополнительно проверяют
 source trim, порядок video/audio, чёрные кадры, timing captions и crop-safe marker.
 Edit Plan V2 также сохраняет и исполняет детерминированные Caption, Visual,

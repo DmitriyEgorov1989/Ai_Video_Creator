@@ -41,7 +41,37 @@ public sealed class FfmpegRenderOutputNormalizerTests
         }
     }
 
-    private sealed class FakeRunner(string output) : IProcessRunner
+    [Fact]
+    public async Task PreservesConfirmedSilenceWithoutFiniteLoudnormMeasurements()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"render-silence-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            string output = Path.Combine(root, "normalized.mp4");
+            FakeRunner runner = new(output,
+                """{"input_i":"-inf","input_tp":"-inf","input_lra":"0.00","input_thresh":"-70.00","target_offset":"inf"}""");
+            FfmpegRenderOutputNormalizer normalizer = new(
+                runner, "ffmpeg", TimeSpan.FromMinutes(1), 4096);
+
+            RenderOutputNormalizationResult result = await normalizer.NormalizeAsync(
+                new RenderOutputNormalizationRequest(
+                    Path.Combine(root, "render.mp4"), output, -16, -1, 128_000, 48_000, "stereo"),
+                CancellationToken.None);
+
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+            Assert.Equal(2, runner.Requests.Count);
+            Assert.DoesNotContain("-af", runner.Requests[1].Arguments);
+            Assert.Contains("copy", runner.Requests[1].Arguments);
+            Assert.Contains("128k", runner.Requests[1].Arguments);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    private sealed class FakeRunner(string output, string? measurement = null) : IProcessRunner
     {
         public List<ProcessStartRequest> Requests { get; } = [];
 
@@ -52,7 +82,7 @@ public sealed class FfmpegRenderOutputNormalizerTests
             Requests.Add(request);
             if (Requests.Count == 2) File.WriteAllBytes(output, [1, 2, 3]);
             string standardError = Requests.Count == 1
-                ? """
+                ? measurement ?? """
                   {"input_i":"-18.81","input_tp":"-2.00","input_lra":"3.10","input_thresh":"-29.00","target_offset":"0.01"}
                   """
                 : "";

@@ -182,6 +182,33 @@ public sealed class OutputQualityAssuranceTests
         }
     }
 
+    [Fact]
+    public async Task AcceptsConfirmedSilenceWithoutApplyingFiniteLoudnessTargets()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllBytes(path, [1]);
+            OutputQualityAssurance qa = new(
+                new FakeProbe(CreateMetadata()),
+                new FakeDecode(MediaDecodeResult.Succeeded()),
+                TimeSpan.FromSeconds(5),
+                65_536,
+                new FakeAudioQuality(OutputAudioQualityResult.Silent()));
+
+            OutputQualityResult result = await qa.VerifyAsync(
+                new OutputQualityRequest(path, 1080, 1920, new FrameRate(30, 1), 900, 1, true,
+                    ExpectedLoudnessLufs: -16m, LoudnessToleranceLufs: 1m, MaximumTruePeakDbtp: -1m),
+                CancellationToken.None);
+
+            Assert.True(result.IsSuccess, result.ErrorMessage);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static MediaMetadata CreateMetadata(string? pixelFormat = null) => new(
         "mov,mp4,m4a",
         30_000_000,

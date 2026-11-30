@@ -1,0 +1,235 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-video-factory.local/contracts/comparison-evidence.v1.schema.json",
+  "title": "ComparisonEvidenceV1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "outcome", "fixture", "baseline", "current", "objective", "subjective", "limitations"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "outcome": { "enum": ["Passed", "InProgress", "Failed"] },
+    "fixture": { "$ref": "#/$defs/fileEvidence" },
+    "baseline": { "$ref": "#/$defs/flowEvidence" },
+    "current": { "$ref": "#/$defs/flowEvidence" },
+    "objective": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["baseline", "current"],
+      "properties": {
+        "baseline": { "anyOf": [{ "$ref": "#/$defs/objectiveMeasurements" }, { "type": "null" }] },
+        "current": { "anyOf": [{ "$ref": "#/$defs/objectiveMeasurements" }, { "type": "null" }] }
+      }
+    },
+    "subjective": { "anyOf": [{ "$ref": "#/$defs/subjectiveAssessment" }, { "type": "null" }] },
+    "limitations": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true
+    }
+  },
+  "$defs": {
+    "hash": { "type": "string", "pattern": "^[0-9a-fA-F]{64}$" },
+    "fileEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "sizeBytes"],
+      "properties": {
+        "sha256": { "$ref": "#/$defs/hash" },
+        "sizeBytes": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "flowEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["label", "revision", "outcome", "finalMp4", "checks", "resources", "failure"],
+      "properties": {
+        "label": { "enum": ["A", "B"] },
+        "revision": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["commit", "tag"],
+          "properties": {
+            "commit": { "type": "string", "pattern": "^[0-9a-fA-F]{40}$" },
+            "tag": { "type": ["string", "null"], "minLength": 1 }
+          }
+        },
+        "outcome": { "enum": ["Passed", "InProgress", "Failed", "Skipped"] },
+        "finalMp4": { "anyOf": [{ "$ref": "#/$defs/finalFileEvidence" }, { "type": "null" }] },
+        "checks": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["ffprobe", "fullDecode"],
+          "properties": {
+            "ffprobe": { "type": "boolean" },
+            "fullDecode": { "type": "boolean" }
+          }
+        },
+        "resources": { "anyOf": [{ "$ref": "#/$defs/resourceMeasurements" }, { "type": "null" }] },
+        "failure": { "anyOf": [{ "$ref": "#/$defs/failure" }, { "type": "null" }] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "outcome": { "const": "Passed" } }, "required": ["outcome"] },
+          "then": {
+            "properties": {
+              "finalMp4": {
+                "type": "object",
+                "$ref": "#/$defs/finalFileEvidence",
+                "properties": { "exists": { "const": true } }
+              },
+              "checks": {
+                "type": "object",
+                "properties": {
+                  "ffprobe": { "const": true },
+                  "fullDecode": { "const": true }
+                }
+              },
+              "resources": { "$ref": "#/$defs/resourceMeasurements" },
+              "failure": { "type": "null" }
+            }
+          }
+        }
+      ]
+    },
+    "finalFileEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sha256", "sizeBytes", "exists"],
+      "properties": {
+        "sha256": { "$ref": "#/$defs/hash" },
+        "sizeBytes": { "type": "integer", "minimum": 1 },
+        "exists": { "type": "boolean" }
+      }
+    },
+    "resourceMeasurements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["elapsedSeconds", "cpuTimeSeconds", "peakRamBytes", "diskDeltaBytes"],
+      "properties": {
+        "elapsedSeconds": { "type": "number", "minimum": 0 },
+        "cpuTimeSeconds": { "type": "number", "minimum": 0 },
+        "peakRamBytes": { "type": "integer", "minimum": 0 },
+        "diskDeltaBytes": { "type": "integer" }
+      }
+    },
+    "failure": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 }
+      }
+    },
+    "interval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startMicroseconds", "endMicroseconds"],
+      "properties": {
+        "startMicroseconds": { "type": "integer", "minimum": 0 },
+        "endMicroseconds": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "repeatedSourceInterval": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceAssetId", "startMicroseconds", "endMicroseconds"],
+      "properties": {
+        "sourceAssetId": { "type": "string", "minLength": 1 },
+        "startMicroseconds": { "type": "integer", "minimum": 0 },
+        "endMicroseconds": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "binaryObservation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outcome"],
+      "properties": { "outcome": { "enum": ["Passed", "Failed", "Skipped"] } }
+    },
+    "audioMeasurements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rmsDecibelsFullScale", "samplePeakDecibelsFullScale", "integratedLoudnessLufs", "truePeakDecibelsTruePeak"],
+      "properties": {
+        "rmsDecibelsFullScale": { "type": "number" },
+        "samplePeakDecibelsFullScale": { "type": "number" },
+        "integratedLoudnessLufs": { "type": "number" },
+        "truePeakDecibelsTruePeak": { "type": "number" }
+      }
+    },
+    "objectiveMeasurements": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["mediaProfile", "durationMicroseconds", "pauseIntervals", "repeatedSourceIntervals", "blackIntervals", "frozenIntervals", "captions", "focalMarker", "audio"],
+      "properties": {
+        "mediaProfile": { "$ref": "#/$defs/mediaProfile" },
+        "durationMicroseconds": { "type": "integer", "minimum": 1 },
+        "pauseIntervals": { "type": "array", "items": { "$ref": "#/$defs/interval" } },
+        "repeatedSourceIntervals": { "type": "array", "items": { "$ref": "#/$defs/repeatedSourceInterval" } },
+        "blackIntervals": { "type": "array", "items": { "$ref": "#/$defs/interval" } },
+        "frozenIntervals": { "type": "array", "items": { "$ref": "#/$defs/interval" } },
+        "captions": { "$ref": "#/$defs/binaryObservation" },
+        "focalMarker": { "$ref": "#/$defs/binaryObservation" },
+        "audio": { "$ref": "#/$defs/audioMeasurements" }
+      }
+    },
+    "mediaProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["container", "videoCodec", "audioCodec", "width", "height", "frameRateNumerator", "frameRateDenominator", "pixelFormat"],
+      "properties": {
+        "container": { "type": "string", "minLength": 1 },
+        "videoCodec": { "type": "string", "minLength": 1 },
+        "audioCodec": { "type": "string", "minLength": 1 },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "frameRateNumerator": { "type": "integer", "minimum": 1 },
+        "frameRateDenominator": { "type": "integer", "minimum": 1 },
+        "pixelFormat": { "type": "string", "minLength": 1 }
+      }
+    },
+    "subjectiveScores": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hook", "meaningPreservation", "pacing", "captions", "visualDesign", "sound", "overallImpression"],
+      "properties": {
+        "hook": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "meaningPreservation": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "pacing": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "captions": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "visualDesign": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "sound": { "type": "integer", "minimum": 1, "maximum": 5 },
+        "overallImpression": { "type": "integer", "minimum": 1, "maximum": 5 }
+      }
+    },
+    "subjectiveAssessment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "raterCount", "baseline", "current"],
+      "properties": {
+        "method": { "const": "blind-a-b" },
+        "raterCount": { "type": "integer", "minimum": 1 },
+        "baseline": { "$ref": "#/$defs/subjectiveScores" },
+        "current": { "$ref": "#/$defs/subjectiveScores" }
+      }
+    }
+  },
+  "allOf": [
+    {
+      "if": { "properties": { "outcome": { "const": "Passed" } }, "required": ["outcome"] },
+      "then": {
+        "properties": {
+          "baseline": { "type": "object", "properties": { "outcome": { "const": "Passed" } } },
+          "current": { "type": "object", "properties": { "outcome": { "const": "Passed" } } },
+          "objective": {
+            "type": "object",
+            "properties": {
+              "baseline": { "$ref": "#/$defs/objectiveMeasurements" },
+              "current": { "$ref": "#/$defs/objectiveMeasurements" }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

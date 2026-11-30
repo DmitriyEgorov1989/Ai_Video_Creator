@@ -1,0 +1,5 @@
+/.harness/skills/** -text
+/.harness/licenses/*.txt -text
+/.harness/skills/handoff/SKILL.md text eol=crlf
+/.harness/skills/handoff/agents/openai.yaml text eol=crlf
+/.harness/licenses/mattpocock-skills-v1.2.3-MIT.txt text eol=crlf

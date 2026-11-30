@@ -32,6 +32,31 @@ public sealed class FfmpegOutputAudioQualityAnalyzerTests
         Assert.Contains(runner.Request.Arguments, argument => argument.Contains("print_format=json", StringComparison.Ordinal));
     }
 
+    [Fact]
+    public async Task ReportsSilentAudioWhenLoudnormReturnsNegativeInfinity()
+    {
+        CapturingProcessRunner runner = new(
+            new ProcessExecutionResult(
+                ProcessExecutionStatus.Succeeded,
+                0,
+                string.Empty,
+                "diagnostic\n{\n  \"input_i\" : \"-inf\",\n  \"input_tp\" : \"-inf\"\n}\n",
+                null,
+                null,
+                false,
+                false));
+        FfmpegOutputAudioQualityAnalyzer analyzer = new(runner, "ffmpeg");
+
+        OutputAudioQualityResult result = await analyzer.AnalyzeAsync(
+            new OutputAudioQualityRequest("silent.mp4", TimeSpan.FromSeconds(10), 65_536),
+            CancellationToken.None);
+
+        Assert.True(result.IsSuccess, result.ErrorMessage);
+        Assert.True(result.IsSilent);
+        Assert.Null(result.IntegratedLoudnessLufs);
+        Assert.Null(result.TruePeakDbtp);
+    }
+
     private sealed class CapturingProcessRunner(ProcessExecutionResult result) : IProcessRunner
     {
         public ProcessStartRequest? Request { get; private set; }

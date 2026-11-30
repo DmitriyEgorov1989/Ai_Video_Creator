@@ -28,24 +28,30 @@ public sealed record OutputAudioQualityRequest(string FilePath, TimeSpan Timeout
 
 /// <summary>Содержит измеренную интегральную громкость и true peak итогового файла.</summary>
 /// <param name="IsSuccess">Признак успешного измерения.</param>
-/// <param name="IntegratedLoudnessLufs">Интегральная громкость в LUFS или <see langword="null"/> при ошибке.</param>
-/// <param name="TruePeakDbtp">True peak в dBTP или <see langword="null"/> при ошибке.</param>
+/// <param name="IntegratedLoudnessLufs">Интегральная громкость в LUFS или <see langword="null"/> при ошибке либо подтверждённой тишине.</param>
+/// <param name="TruePeakDbtp">True peak в dBTP или <see langword="null"/> при ошибке либо подтверждённой тишине.</param>
+/// <param name="IsSilent"><see langword="true"/>, если FFmpeg подтвердил цифровую тишину и числовые уровни отсутствуют.</param>
 /// <param name="ErrorCode">Код ожидаемой ошибки или <see langword="null"/> при успехе.</param>
 /// <param name="ErrorMessage">Описание ожидаемой ошибки или <see langword="null"/> при успехе.</param>
 public sealed record OutputAudioQualityResult(
     bool IsSuccess,
     decimal? IntegratedLoudnessLufs,
     decimal? TruePeakDbtp,
+    bool IsSilent,
     string? ErrorCode,
     string? ErrorMessage)
 {
     /// <summary>Создаёт успешное измерение.</summary>
     public static OutputAudioQualityResult Succeeded(decimal loudnessLufs, decimal truePeakDbtp) =>
-        new(true, loudnessLufs, truePeakDbtp, null, null);
+        new(true, loudnessLufs, truePeakDbtp, false, null, null);
+
+    /// <summary>Создаёт успешный результат для подтверждённой цифровой тишины.</summary>
+    public static OutputAudioQualityResult Silent() =>
+        new(true, null, null, true, null, null);
 
     /// <summary>Создаёт ожидаемую ошибку измерения.</summary>
     public static OutputAudioQualityResult Failed(string code, string message) =>
-        new(false, null, null, code, message);
+        new(false, null, null, false, code, message);
 }
 
 /// <summary>Измеряет громкость уже собранного итогового файла.</summary>

@@ -269,6 +269,23 @@ one source video + user comment
 162. [x] Обновить `README.md` только фактически работающими возможностями.
 163. [x] Создать первый version tag только после успешной сквозной приёмки.
 
+## 17. Сравнение professional Reels с MVP
+
+164. [x] Зафиксировать versioned Comparison Evidence V1 и единицы измерения.
+165. [x] Выполнить current real Telegram single-source Job и независимый media probe.
+166. [x] Воспроизвести `v0.1.0-mvp` на том же Telegram source.
+167. [ ] Получить baseline MP4: baseline завершился ошибкой в Planning.
+168. [ ] Выполнить объективное A/B сравнение двух MP4.
+169. [ ] Выполнить слепую субъективную оценку 1-5 двух MP4.
+170. [x] Подтвердить current release по Evidence V2 и owner waiver для невоспроизводимого baseline.
+171. [ ] Оформить release/tag после зелёной финальной проверки и интеграции в `main`.
+
+Текущий результат comparison issue `#59` остаётся `Failed`: baseline не создал MP4
+из-за некорректно обработанного ответа provider. Current Job завершён, независимо
+проверен и доставлен; владелец отдельно принял его как release evidence, не объявляя
+несуществующее A/B успешным.
+Подробности находятся в `docs/issue-59-comparison-evidence.json`.
+
 ## После MVP
 
 Следующие возможности не должны блокировать первый релиз:

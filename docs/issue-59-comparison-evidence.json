@@ -1,0 +1,90 @@
+{
+  "schemaVersion": 1,
+  "outcome": "Failed",
+  "fixture": {
+    "sha256": "d8bc3be2f4b1f6c955db1d1109fd1a60905641d35e9d6fc3ba6f25ca2f1852d7",
+    "sizeBytes": 1938069
+  },
+  "baseline": {
+    "label": "A",
+    "revision": {
+      "commit": "5677d1ed16daa639ba977f07760b12d7c2414058",
+      "tag": "v0.1.0-mvp"
+    },
+    "outcome": "Failed",
+    "finalMp4": null,
+    "checks": {
+      "ffprobe": false,
+      "fullDecode": false
+    },
+    "resources": null,
+    "failure": {
+      "code": "planning.provider_response_invalid",
+      "message": "Planning stopped before rendering because the provider response caused a NullReferenceException in DeepSeekEditPlanProvider.MapVideoClip."
+    }
+  },
+  "current": {
+    "label": "B",
+    "revision": {
+      "commit": "08467944b178fafc3897749f14b3ea707b0b7fda",
+      "tag": null
+    },
+    "outcome": "Passed",
+    "finalMp4": {
+      "sha256": "c4499cd59c3c40d973784012bb3f9333a1a515c75386678a35a38f9008a7a150",
+      "sizeBytes": 1176126,
+      "exists": true
+    },
+    "checks": {
+      "ffprobe": true,
+      "fullDecode": true
+    },
+    "resources": {
+      "elapsedSeconds": 97.004,
+      "cpuTimeSeconds": 122.719,
+      "peakRamBytes": 1727926272,
+      "diskDeltaBytes": 5406099
+    },
+    "failure": null
+  },
+  "objective": {
+    "baseline": null,
+    "current": {
+      "mediaProfile": {
+        "container": "mov,mp4,m4a,3gp,3g2,mj2",
+        "videoCodec": "h264",
+        "audioCodec": "aac",
+        "width": 1080,
+        "height": 1920,
+        "frameRateNumerator": 30,
+        "frameRateDenominator": 1,
+        "pixelFormat": "yuvj420p"
+      },
+      "durationMicroseconds": 2090667,
+      "pauseIntervals": [],
+      "repeatedSourceIntervals": [],
+      "blackIntervals": [],
+      "frozenIntervals": [],
+      "captions": {
+        "outcome": "Passed"
+      },
+      "focalMarker": {
+        "outcome": "Skipped"
+      },
+      "audio": {
+        "rmsDecibelsFullScale": -20.735977,
+        "samplePeakDecibelsFullScale": -4.662115,
+        "integratedLoudnessLufs": -16.03,
+        "truePeakDecibelsTruePeak": -4.66
+      }
+    }
+  },
+  "subjective": null,
+  "limitations": [
+    "Baseline did not produce an MP4, so objective output deltas and blind A/B scores are unavailable.",
+    "A final isolated baseline retry reproduced the same NullReferenceException for Job 9fd198fd7f0b45b291c91c012d5a7670 after ingest, preparation, analysis and transcription completed.",
+    "The baseline provider call completed before the crash, but the baseline did not persist actual cost evidence.",
+    "The shared Telegram source was not the project-authored synthetic media oracle fixture, so focal-marker verification was skipped.",
+    "FFprobe reports yuvj420p; the existing output QA canonically treats it as the requested yuv420p 4:2:0 profile."
+  ]
+}

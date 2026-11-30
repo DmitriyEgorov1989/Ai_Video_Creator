@@ -54,10 +54,17 @@ public sealed class FfmpegOutputAudioQualityAnalyzer : IOutputAudioQualityAnalyz
             int end = result.StandardError.LastIndexOf('}');
             if (start < 0 || end <= start) throw new JsonException("loudnorm JSON was not found.");
             using JsonDocument document = JsonDocument.Parse(result.StandardError[start..(end + 1)]);
+            string loudnessText = document.RootElement.GetProperty("input_i").GetString()!;
+            string truePeakText = document.RootElement.GetProperty("input_tp").GetString()!;
+            if (IsNegativeInfinity(loudnessText) && IsNegativeInfinity(truePeakText))
+            {
+                return OutputAudioQualityResult.Silent();
+            }
+
             decimal loudness = decimal.Parse(
-                document.RootElement.GetProperty("input_i").GetString()!, CultureInfo.InvariantCulture);
+                loudnessText, CultureInfo.InvariantCulture);
             decimal truePeak = decimal.Parse(
-                document.RootElement.GetProperty("input_tp").GetString()!, CultureInfo.InvariantCulture);
+                truePeakText, CultureInfo.InvariantCulture);
             return OutputAudioQualityResult.Succeeded(loudness, truePeak);
         }
         catch (Exception exception) when (exception is JsonException or FormatException or OverflowException)
@@ -67,4 +74,8 @@ public sealed class FfmpegOutputAudioQualityAnalyzer : IOutputAudioQualityAnalyz
                 $"FFmpeg returned invalid loudness measurements: {exception.Message}");
         }
     }
+
+    private static bool IsNegativeInfinity(string value) =>
+        value.Equals("-inf", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("-infinity", StringComparison.OrdinalIgnoreCase);
 }

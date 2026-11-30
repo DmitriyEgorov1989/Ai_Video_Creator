@@ -60,7 +60,7 @@ public sealed class FfmpegRenderOutputNormalizer : IRenderOutputNormalizer
         if (!measurement.IsSuccess)
             return new(false, measurement.ErrorCode ?? "render.audio_measurement_failed", measurement.ErrorMessage ?? measurement.StandardError);
 
-        LoudnessMeasurement measured;
+        LoudnessMeasurement? measured;
         try
         {
             int start = measurement.StandardError.LastIndexOf('{');
@@ -68,35 +68,43 @@ public sealed class FfmpegRenderOutputNormalizer : IRenderOutputNormalizer
             if (start < 0 || end <= start) throw new JsonException("loudnorm JSON was not found.");
             using JsonDocument document = JsonDocument.Parse(measurement.StandardError[start..(end + 1)]);
             JsonElement root = document.RootElement;
-            measured = new(
-                ReadNumber(root, "input_i"),
-                ReadNumber(root, "input_tp"),
-                ReadNumber(root, "input_lra"),
-                ReadNumber(root, "input_thresh"),
-                ReadNumber(root, "target_offset"));
+            string integrated = ReadValue(root, "input_i");
+            string truePeakMeasured = ReadValue(root, "input_tp");
+            measured = IsNegativeInfinity(integrated) && IsNegativeInfinity(truePeakMeasured)
+                ? null
+                : new(
+                    ReadNumber(integrated),
+                    ReadNumber(truePeakMeasured),
+                    ReadNumber(ReadValue(root, "input_lra")),
+                    ReadNumber(ReadValue(root, "input_thresh")),
+                    ReadNumber(ReadValue(root, "target_offset")));
         }
         catch (Exception exception) when (exception is JsonException or FormatException or OverflowException)
         {
             return new(false, "render.audio_measurement_invalid", exception.Message);
         }
 
-        string normalizationFilter = $"{baseFilter}"+
+        string? normalizationFilter = measured is null ? null : $"{baseFilter}"+
             $":measured_I={measured.Integrated}"+
             $":measured_TP={measured.TruePeak}"+
             $":measured_LRA={measured.Range}"+
             $":measured_thresh={measured.Threshold}"+
             $":offset={measured.Offset}:linear=true";
+        List<string> arguments =
+        [
+            "-v", "error", "-xerror", "-nostdin", "-y", "-i", request.SourcePath,
+            "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy"
+        ];
+        if (normalizationFilter is not null) arguments.AddRange(["-af", normalizationFilter]);
+        arguments.AddRange([
+            "-c:a", "aac", "-b:a", $"{request.AudioBitrateBitsPerSecond / 1000}k",
+            "-ar", request.SampleRate.ToString(CultureInfo.InvariantCulture), "-ac", channels,
+            "-movflags", "+faststart", request.OutputPath
+        ]);
         ProcessExecutionResult result = await processRunner.RunAsync(
             new ProcessStartRequest(
                 ffmpegPath,
-                [
-                    "-v", "error", "-xerror", "-nostdin", "-y", "-i", request.SourcePath,
-                    "-map", "0:v:0", "-map", "0:a:0", "-c:v", "copy",
-                    "-af", normalizationFilter,
-                    "-c:a", "aac", "-b:a", $"{request.AudioBitrateBitsPerSecond / 1000}k",
-                    "-ar", request.SampleRate.ToString(CultureInfo.InvariantCulture), "-ac", channels,
-                    "-movflags", "+faststart", request.OutputPath
-                ],
+                arguments,
                 timeout,
                 maxOutputBytes),
             cancellationToken);
@@ -107,13 +115,19 @@ public sealed class FfmpegRenderOutputNormalizer : IRenderOutputNormalizer
         return new(true, null, null);
     }
 
-    private static string ReadNumber(JsonElement root, string name)
+    private static string ReadValue(JsonElement root, string name) =>
+        root.GetProperty(name).GetString()
+        ?? throw new JsonException($"loudnorm property '{name}' is null.");
+
+    private static string ReadNumber(string value)
     {
-        string value = root.GetProperty(name).GetString()
-            ?? throw new JsonException($"loudnorm property '{name}' is null.");
         _ = double.Parse(value, NumberStyles.Float, CultureInfo.InvariantCulture);
         return value;
     }
+
+    private static bool IsNegativeInfinity(string value) =>
+        value.Equals("-inf", StringComparison.OrdinalIgnoreCase)
+        || value.Equals("-infinity", StringComparison.OrdinalIgnoreCase);
 
     private sealed record LoudnessMeasurement(
         string Integrated,

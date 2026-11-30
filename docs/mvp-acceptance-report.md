@@ -257,6 +257,45 @@ Manifest V2, critic chain, FFprobe, полного decode, frame/audio assertion
 порядка sources и ровно одной успешной доставки прошли. Итоговые файлы имели
 размер 6 054 465 байт и 9 934 803 байта соответственно.
 
+## Сравнение с `v0.1.0-mvp`
+
+30 ноября 2026 года issue `#59` воспроизведена через реальный Telegram Bot API,
+локальный Whisper и DeepSeek. Baseline и current получили один и тот же source:
+SHA-256 `d8bc3be2f4b1f6c955db1d1109fd1a60905641d35e9d6fc3ba6f25ca2f1852d7`,
+размер 1 938 069 байт.
+
+| Проверка | `v0.1.0-mvp` | current |
+|---|---|---|
+| Planning | failed: provider response вызвал `NullReferenceException` | passed |
+| Final MP4 | отсутствует | 1 176 126 байт |
+| Telegram delivery | отсутствует | ровно 1, SHA-256 совпал |
+| Фактическая стоимость | не сохранена из-за аварии | 0,0001824 USD |
+| Время | не подтверждено | 97,004 с |
+| CPU | не подтверждено | 122,719 с |
+| Peak RAM | не подтверждено | 1 727 926 272 байта |
+| Job disk | не подтверждено | 5 406 099 байт |
+
+Независимый probe current MP4 подтвердил H.264/AAC, 1080x1920, 30 кадров/с,
+длительность 2,090667 с, полный decode, отсутствие пауз, повторно использованных
+source intervals, black и frozen intervals. Измерены RMS `-20,735977 dBFS`, sample
+peak `-4,662115 dBFS`, integrated loudness `-16,03 LUFS` и true peak `-4,66 dBTP`.
+Caption визуально присутствует; focal marker пропущен, поскольку source не являлся
+project-authored media oracle fixture. FFprobe сообщил `yuvj420p`; существующий QA
+канонически принимает его как запрошенный Remotion profile `yuv420p` 4:2:0.
+
+Baseline MP4 отсутствует, поэтому objective output delta и слепая субъективная
+оценка 1-5 не выполнялись. Результат comparison остаётся `Failed` и не используется
+как доказательство превосходства current. Владелец отдельно принял успешный current
+Evidence V2, независимо проверенный MP4 и подтверждённую доставку как достаточное
+release evidence; отсутствие baseline MP4 для этого выпуска является известным
+неблокирующим ограничением.
+Machine-readable данные находятся в `docs/issue-59-comparison-evidence.json`.
+Финальный изолированный повтор baseline, Job
+`9fd198fd7f0b45b291c91c012d5a7670`, после успешных ingest, preparation, analysis
+и transcription воспроизвёл тот же `NullReferenceException` в Planning. Новые
+платные повторы остановлены; фактическая стоимость аварийного provider-вызова не
+была сохранена baseline.
+
 Реальный запуск выявил два дефекта, закрытых до зелёной приёмки: provider response
 с недопустимыми значениями теперь использует ограниченную repair-попытку, а C#
 детерминированно формирует непрерывный output timeline. После Remotion применяется
