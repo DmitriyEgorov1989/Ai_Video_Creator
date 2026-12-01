@@ -32,7 +32,7 @@ public sealed class DeepSeekEditPlanProviderTests
                 OutputPriceUsdPerMillionTokens = 0.6m
             });
 
-        ProviderPlanResponse response = await provider.CreatePlanAsync(
+        ProviderPlanResult result = await provider.CreatePlanAsync(
             new ProviderPlanningRequest(
                 "Сделай динамично",
                 EditTempo.Dynamic,
@@ -42,6 +42,7 @@ public sealed class DeepSeekEditPlanProviderTests
                 "Это расшифрованная речь.",
                 0),
             CancellationToken.None);
+        ProviderPlanResponse response = Assert.IsType<ProviderPlanResult.Succeeded>(result).Response;
 
         Assert.Equal(1, response.SchemaVersion);
         Assert.Equal(segmentId, Assert.Single(response.VideoClips).SegmentId);
@@ -88,13 +89,87 @@ public sealed class DeepSeekEditPlanProviderTests
         using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
         DeepSeekEditPlanProvider provider = new(client, new DeepSeekProviderOptions { ApiKey = "secret-key" });
 
-        HttpRequestException exception = await Assert.ThrowsAsync<HttpRequestException>(() => provider.CreatePlanAsync(
+        ProviderPlanResult result = await provider.CreatePlanAsync(
             new ProviderPlanningRequest(null, EditTempo.Dynamic, null, false, []),
-            CancellationToken.None));
+            CancellationToken.None);
+        ProviderPlanResult.TransientFailure failure =
+            Assert.IsType<ProviderPlanResult.TransientFailure>(result);
 
-        Assert.Equal(statusCode, exception.StatusCode);
-        Assert.Contains(((int)statusCode).ToString(), exception.Message, StringComparison.Ordinal);
-        Assert.DoesNotContain("secret-key", exception.Message, StringComparison.Ordinal);
+        Assert.Equal(statusCode, failure.StatusCode);
+        Assert.Contains(((int)statusCode).ToString(), failure.ErrorMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("secret-key", failure.ErrorMessage, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.BadRequest)]
+    [InlineData(HttpStatusCode.Unauthorized)]
+    [InlineData(HttpStatusCode.Forbidden)]
+    public async Task ConvertsNonRetryableHttpFailureToPermanentResult(HttpStatusCode statusCode)
+    {
+        CapturingHandler handler = new("request rejected", statusCode, raw: true);
+        using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        DeepSeekEditPlanProvider provider = new(client, CreateOptions());
+
+        ProviderPlanResult result = await provider.CreatePlanAsync(
+            new ProviderPlanningRequest(null, EditTempo.Dynamic, null, false, []),
+            CancellationToken.None);
+
+        ProviderPlanResult.PermanentFailure failure =
+            Assert.IsType<ProviderPlanResult.PermanentFailure>(result);
+        Assert.Equal(statusCode, failure.StatusCode);
+        Assert.Equal("planning.provider_failure", failure.ErrorCode);
+    }
+
+    [Fact]
+    public async Task ConvertsStatuslessTransportFailureToTransientResult()
+    {
+        using HttpClient client = new(new ThrowingHandler(
+            new HttpRequestException("connection reset")))
+        {
+            BaseAddress = new Uri("https://api.deepseek.test/")
+        };
+        DeepSeekEditPlanProvider provider = new(client, CreateOptions());
+
+        ProviderPlanResult result = await provider.CreatePlanAsync(
+            new ProviderPlanningRequest(null, EditTempo.Dynamic, null, false, []),
+            CancellationToken.None);
+
+        ProviderPlanResult.TransientFailure failure =
+            Assert.IsType<ProviderPlanResult.TransientFailure>(result);
+        Assert.Null(failure.StatusCode);
+        Assert.Equal("connection reset", failure.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task ConvertsProviderTimeoutToTypedResult()
+    {
+        using HttpClient client = new(new ThrowingHandler(
+            new TaskCanceledException("provider timeout")))
+        {
+            BaseAddress = new Uri("https://api.deepseek.test/")
+        };
+        DeepSeekEditPlanProvider provider = new(client, CreateOptions());
+
+        ProviderPlanResult result = await provider.CreatePlanAsync(
+            new ProviderPlanningRequest(null, EditTempo.Dynamic, null, false, []),
+            CancellationToken.None);
+
+        ProviderPlanResult.TimedOut timedOut = Assert.IsType<ProviderPlanResult.TimedOut>(result);
+        Assert.Equal("planning.provider_timeout", timedOut.ErrorCode);
+    }
+
+    [Fact]
+    public async Task CallerCancellationIsNotConvertedToTimeout()
+    {
+        CapturingHandler handler = new(JsonResponse(SegmentId.New()));
+        using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        DeepSeekEditPlanProvider provider = new(client, CreateOptions());
+        using CancellationTokenSource cancellation = new();
+        cancellation.Cancel();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => provider.CreatePlanAsync(
+            new ProviderPlanningRequest(null, EditTempo.Dynamic, null, false, []),
+            cancellation.Token));
     }
 
     [Fact]
@@ -104,11 +179,14 @@ public sealed class DeepSeekEditPlanProviderTests
         using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
         DeepSeekEditPlanProvider provider = new(client, new DeepSeekProviderOptions { ApiKey = "test-key" });
 
-        HttpRequestException exception = await Assert.ThrowsAsync<HttpRequestException>(() => provider.CreatePlanAsync(
+        ProviderPlanResult result = await provider.CreatePlanAsync(
             new ProviderPlanningRequest(null, EditTempo.Dynamic, null, false, []),
-            CancellationToken.None));
+            CancellationToken.None);
+        ProviderPlanResult.InvalidResponse invalid =
+            Assert.IsType<ProviderPlanResult.InvalidResponse>(result);
 
-        Assert.Contains("invalid JSON", exception.Message, StringComparison.Ordinal);
+        Assert.Contains("invalid JSON", invalid.ErrorMessage, StringComparison.Ordinal);
+        Assert.Null(invalid.ActualCostUsd);
     }
 
     [Fact]
@@ -133,14 +211,15 @@ public sealed class DeepSeekEditPlanProviderTests
 
         for (int attempt = 0; attempt < 2; attempt++)
         {
-            PlanningProviderException exception = await Assert.ThrowsAsync<PlanningProviderException>(() =>
-                provider.CreatePlanAsync(
-                    CreateRequest(new SegmentId(new Guid("11111111-1111-1111-1111-111111111111"))),
-                    CancellationToken.None));
+            ProviderPlanResult result = await provider.CreatePlanAsync(
+                CreateRequest(new SegmentId(new Guid("11111111-1111-1111-1111-111111111111"))),
+                CancellationToken.None);
+            ProviderPlanResult.InvalidResponse invalid =
+                Assert.IsType<ProviderPlanResult.InvalidResponse>(result);
 
-            Assert.Equal("DeepSeek returned an invalid structured planning response.", exception.Message);
-            Assert.Equal(0.000002406m, exception.ActualCostUsd);
-            Assert.Null(exception.InnerException);
+            Assert.Equal("planning.provider_response_invalid", invalid.ErrorCode);
+            Assert.Equal("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage);
+            Assert.Equal(0.000002406m, invalid.ActualCostUsd);
         }
     }
 
@@ -170,12 +249,14 @@ public sealed class DeepSeekEditPlanProviderTests
         using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
         IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
 
-        PlanningProviderException exception = await Assert.ThrowsAsync<PlanningProviderException>(() =>
-            provider.CreatePlanAsync(CreateRequest(segmentId), CancellationToken.None));
+        ProviderPlanResult result = await provider.CreatePlanAsync(
+            CreateRequest(segmentId),
+            CancellationToken.None);
+        ProviderPlanResult.InvalidResponse invalid =
+            Assert.IsType<ProviderPlanResult.InvalidResponse>(result);
 
-        Assert.Equal("DeepSeek returned an invalid structured planning response.", exception.Message);
-        Assert.Equal(hasKnownCost ? 0.000002406m : null, exception.ActualCostUsd);
-        Assert.Null(exception.InnerException);
+        Assert.Equal("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage);
+        Assert.Equal(hasKnownCost ? 0.000002406m : null, invalid.ActualCostUsd);
     }
 
     [Fact]
@@ -191,11 +272,12 @@ public sealed class DeepSeekEditPlanProviderTests
         using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
         IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
 
-        ProviderPlanResponse result = await provider.CreatePlanAsync(
+        ProviderPlanResult result = await provider.CreatePlanAsync(
             CreateRequest(segmentId),
             CancellationToken.None);
+        ProviderPlanResponse planResponse = Assert.IsType<ProviderPlanResult.Succeeded>(result).Response;
 
-        Assert.Equal(0.0000027m, result.ActualCostUsd);
+        Assert.Equal(0.0000027m, planResponse.ActualCostUsd);
     }
 
     [Theory]
@@ -210,11 +292,12 @@ public sealed class DeepSeekEditPlanProviderTests
         using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
         IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
 
-        ProviderPlanResponse result = await provider.CreatePlanAsync(
+        ProviderPlanResult result = await provider.CreatePlanAsync(
             CreateRequest(segmentId),
             CancellationToken.None);
+        ProviderPlanResponse planResponse = Assert.IsType<ProviderPlanResult.Succeeded>(result).Response;
 
-        Assert.Equal(0.000002406m, result.ActualCostUsd);
+        Assert.Equal(0.000002406m, planResponse.ActualCostUsd);
     }
 
     [Theory]
@@ -246,12 +329,14 @@ public sealed class DeepSeekEditPlanProviderTests
         using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
         IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
 
-        PlanningProviderException exception = await Assert.ThrowsAsync<PlanningProviderException>(() =>
-            provider.CreatePlanAsync(CreateRequest(segmentId), CancellationToken.None));
+        ProviderPlanResult result = await provider.CreatePlanAsync(
+            CreateRequest(segmentId),
+            CancellationToken.None);
+        ProviderPlanResult.InvalidResponse invalid =
+            Assert.IsType<ProviderPlanResult.InvalidResponse>(result);
 
-        Assert.Equal("DeepSeek returned an invalid structured planning response.", exception.Message);
-        Assert.Equal(0.000002406m, exception.ActualCostUsd);
-        Assert.Null(exception.InnerException);
+        Assert.Equal("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage);
+        Assert.Equal(0.000002406m, invalid.ActualCostUsd);
     }
 
     [Theory]
@@ -275,11 +360,14 @@ public sealed class DeepSeekEditPlanProviderTests
         using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
         IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
 
-        PlanningProviderException exception = await Assert.ThrowsAsync<PlanningProviderException>(() =>
-            provider.CreatePlanAsync(CreateRequest(segmentId), CancellationToken.None));
+        ProviderPlanResult result = await provider.CreatePlanAsync(
+            CreateRequest(segmentId),
+            CancellationToken.None);
+        ProviderPlanResult.InvalidResponse invalid =
+            Assert.IsType<ProviderPlanResult.InvalidResponse>(result);
 
-        Assert.Equal("DeepSeek returned an invalid structured planning response.", exception.Message);
-        Assert.IsType<JsonException>(exception.InnerException);
+        Assert.Equal("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage);
+        Assert.Equal(0.000002406m, invalid.ActualCostUsd);
     }
 
     private static ProviderPlanningRequest CreateRequest(SegmentId segmentId) =>
@@ -415,5 +503,13 @@ public sealed class DeepSeekEditPlanProviderTests
                     : JsonContent.Create(JsonDocument.Parse(response).RootElement)
             };
         }
+    }
+
+    private sealed class ThrowingHandler(Exception exception) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken) =>
+            Task.FromException<HttpResponseMessage>(exception);
     }
 }

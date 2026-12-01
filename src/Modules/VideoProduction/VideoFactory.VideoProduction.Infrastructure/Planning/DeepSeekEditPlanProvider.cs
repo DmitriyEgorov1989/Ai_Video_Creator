@@ -48,6 +48,10 @@ public sealed class DeepSeekProviderOptions
 /// </summary>
 public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
 {
+    private const string InvalidResponseErrorCode = "planning.provider_response_invalid";
+    private const string PermanentFailureErrorCode = "planning.provider_failure";
+    private const string TimeoutErrorCode = "planning.provider_timeout";
+    private const string TransientFailureErrorCode = "planning.provider_transient";
     private const string InvalidStructuredResponseMessage =
         "DeepSeek returned an invalid structured planning response.";
 
@@ -102,11 +106,12 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
     }
 
     /// <inheritdoc />
-    public async Task<ProviderPlanResponse> CreatePlanAsync(
+    public async Task<ProviderPlanResult> CreatePlanAsync(
         ProviderPlanningRequest request,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        cancellationToken.ThrowIfCancellationRequested();
 
         DeepSeekRequest payload = new(
             options.Model,
@@ -124,19 +129,47 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
         };
         httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", options.ApiKey);
 
-        using HttpResponseMessage response = await httpClient.SendAsync(
-            httpRequest,
-            HttpCompletionOption.ResponseHeadersRead,
-            cancellationToken);
-        string responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
-        if (!response.IsSuccessStatusCode)
+        string responseBody;
+        try
         {
-            string diagnostic = SanitizeDiagnostic(responseBody);
-            throw new HttpRequestException(
-                $"DeepSeek API returned HTTP {(int)response.StatusCode} ({response.StatusCode}). " +
-                $"Provider diagnostic: {diagnostic}",
-                null,
-                response.StatusCode);
+            using HttpResponseMessage response = await httpClient.SendAsync(
+                httpRequest,
+                HttpCompletionOption.ResponseHeadersRead,
+                cancellationToken);
+            responseBody = await response.Content.ReadAsStringAsync(cancellationToken);
+            if (!response.IsSuccessStatusCode)
+            {
+                string diagnostic = SanitizeDiagnostic(responseBody);
+                string message =
+                    $"DeepSeek API returned HTTP {(int)response.StatusCode} ({response.StatusCode}). " +
+                    $"Provider diagnostic: {diagnostic}";
+                return IsTransient(response.StatusCode)
+                    ? new ProviderPlanResult.TransientFailure(
+                        TransientFailureErrorCode,
+                        message,
+                        response.StatusCode)
+                    : new ProviderPlanResult.PermanentFailure(
+                        PermanentFailureErrorCode,
+                        message,
+                        response.StatusCode);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return new ProviderPlanResult.TimedOut(
+                TimeoutErrorCode,
+                "The DeepSeek planning request timed out.");
+        }
+        catch (HttpRequestException exception)
+        {
+            return new ProviderPlanResult.TransientFailure(
+                TransientFailureErrorCode,
+                exception.Message,
+                exception.StatusCode);
         }
 
         DeepSeekResponse providerResponse;
@@ -145,44 +178,65 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
             providerResponse = JsonSerializer.Deserialize<DeepSeekResponse>(responseBody, JsonOptions)
                 ?? throw new JsonException("Response body is empty.");
         }
-        catch (JsonException exception)
+        catch (JsonException)
         {
-            throw new HttpRequestException(
+            return new ProviderPlanResult.InvalidResponse(
+                InvalidResponseErrorCode,
                 "DeepSeek returned an invalid JSON response.",
-                exception);
+                null);
         }
 
-        ValidatedUsage usage = ValidateUsage(providerResponse.Usage);
+        ValidatedUsage usage;
+        try
+        {
+            usage = ValidateUsage(providerResponse.Usage);
+        }
+        catch (InvalidProviderResponseException exception)
+        {
+            return ToInvalidResult(exception);
+        }
+
         decimal actualCostUsd = DeepSeekCostCalculator.Calculate(
             usage.PromptCacheHitTokens,
             usage.PromptCacheMissTokens,
             usage.CompletionTokens,
             options);
-        DeepSeekChoice choice = ValidateChoices(providerResponse.Choices, actualCostUsd);
-        string content = choice.Message!.Content!;
-
-        DeepSeekPlanDocument plan;
         try
         {
-            plan = JsonSerializer.Deserialize<DeepSeekPlanDocument>(content, JsonOptions)
+            DeepSeekChoice choice = ValidateChoices(providerResponse.Choices, actualCostUsd);
+            string content = choice.Message!.Content!;
+            DeepSeekPlanDocument plan = JsonSerializer.Deserialize<DeepSeekPlanDocument>(content, JsonOptions)
                 ?? throw new JsonException("Structured plan is empty.");
+            ValidatePlan(plan, actualCostUsd);
+            ProviderPlanResponse planResponse = new(
+                plan.SchemaVersion!.Value,
+                plan.Seed!.Value,
+                plan.VideoClips!.Select(clip => MapVideoClip(clip!)).ToImmutableArray(),
+                plan.Captions!.Select(caption => MapCaption(caption!)).ToImmutableArray(),
+                actualCostUsd);
+            return new ProviderPlanResult.Succeeded(planResponse);
         }
-        catch (JsonException exception)
+        catch (JsonException)
         {
-            throw new PlanningProviderException(
+            return new ProviderPlanResult.InvalidResponse(
+                InvalidResponseErrorCode,
                 InvalidStructuredResponseMessage,
-                actualCostUsd,
-                exception);
+                actualCostUsd);
         }
-
-        ValidatePlan(plan, actualCostUsd);
-        return new ProviderPlanResponse(
-            plan.SchemaVersion!.Value,
-            plan.Seed!.Value,
-            plan.VideoClips!.Select(clip => MapVideoClip(clip!)).ToImmutableArray(),
-            plan.Captions!.Select(caption => MapCaption(caption!)).ToImmutableArray(),
-            actualCostUsd);
+        catch (InvalidProviderResponseException exception)
+        {
+            return ToInvalidResult(exception);
+        }
     }
+
+    private static bool IsTransient(System.Net.HttpStatusCode statusCode) =>
+        statusCode is System.Net.HttpStatusCode.RequestTimeout
+            or System.Net.HttpStatusCode.TooManyRequests
+        || (int)statusCode >= 500;
+
+    private static ProviderPlanResult.InvalidResponse ToInvalidResult(
+        InvalidProviderResponseException exception) =>
+        new(InvalidResponseErrorCode, exception.Message, exception.ActualCostUsd);
 
     private static ValidatedUsage ValidateUsage(DeepSeekUsage? usage)
     {
@@ -265,8 +319,15 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
         && startFrame >= 0
         && endFrame > startFrame;
 
-    private static PlanningProviderException InvalidResponse(decimal? actualCostUsd = null) =>
+    private static InvalidProviderResponseException InvalidResponse(decimal? actualCostUsd = null) =>
         new(InvalidStructuredResponseMessage, actualCostUsd);
+
+    private sealed class InvalidProviderResponseException(
+        string message,
+        decimal? actualCostUsd) : Exception(message)
+    {
+        public decimal? ActualCostUsd { get; } = actualCostUsd;
+    }
 
     private static ProviderVideoClip MapVideoClip(DeepSeekVideoClip clip)
     {

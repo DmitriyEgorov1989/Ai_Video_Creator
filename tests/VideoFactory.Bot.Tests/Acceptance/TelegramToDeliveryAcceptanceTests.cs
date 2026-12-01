@@ -554,7 +554,7 @@ public sealed class TelegramToDeliveryAcceptanceTests
         public Task<PlanningCostEstimate> EstimateCostAsync(ProviderPlanningRequest request, CancellationToken cancellationToken) =>
             Task.FromResult(new PlanningCostEstimate(0.001m, "acceptance", "fake-v1"));
 
-        public Task<ProviderPlanResponse> CreatePlanAsync(ProviderPlanningRequest request, CancellationToken cancellationToken)
+        public Task<ProviderPlanResult> CreatePlanAsync(ProviderPlanningRequest request, CancellationToken cancellationToken)
         {
             int outputStart = 0;
             ImmutableArray<ProviderVideoClip> clips = [.. request.AllowedSegments.Select(segment =>
@@ -564,8 +564,8 @@ public sealed class TelegramToDeliveryAcceptanceTests
                 outputStart += frames;
                 return clip;
             })];
-            return Task.FromResult(new ProviderPlanResponse(1, 42,
-                clips, [], 0.001m));
+            ProviderPlanResponse response = new(1, 42, clips, [], 0.001m);
+            return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.Succeeded(response));
         }
     }
 

@@ -80,14 +80,15 @@ public sealed class EditPlanPlannerTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task ProviderNetworkFailureDoesNotSavePlanOrTriggerRepair(bool duringEstimate)
+    public async Task ProviderNetworkFailureEscapesForStageRetryWithoutRepair(bool duringEstimate)
     {
         PlanningFixture fixture = PlanningFixture.Create();
         fixture.Provider.NetworkFailure = duringEstimate ? "estimate" : "create";
-        PlanningResult.Rejected rejected = Assert.IsType<PlanningResult.Rejected>(
-            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
-        Assert.Equal("HttpRequestException", rejected.ErrorCode);
-        Assert.Equal("original integration diagnostic", rejected.ErrorMessage);
+
+        HttpRequestException exception = await Assert.ThrowsAsync<HttpRequestException>(
+            () => fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        Assert.Equal("original integration diagnostic", exception.Message);
         Assert.Equal(0, fixture.Store.SaveCount);
         Assert.Equal(duringEstimate ? 0 : 1, fixture.Provider.CreatePlanCount);
         Assert.Equal(duringEstimate ? 0 : 1, fixture.Attempts.Attempts.Count);
@@ -127,6 +128,22 @@ public sealed class EditPlanPlannerTests
         Assert.Equal(1, fixture.Provider.CreatePlanCount);
         Assert.Single(fixture.Attempts.Attempts);
         Assert.Null(fixture.Attempts.Attempts[0].ActualCostUsd);
+    }
+
+    [Fact]
+    public async Task PermanentProviderFailureIsRejectedWithoutRepair()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Provider.PermanentFailure = true;
+
+        PlanningResult.Rejected rejected = Assert.IsType<PlanningResult.Rejected>(
+            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        Assert.Equal("planning.provider_failure", rejected.ErrorCode);
+        Assert.Equal(1, fixture.Provider.CreatePlanCount);
+        PlanningAttemptRecord attempt = Assert.Single(fixture.Attempts.Attempts);
+        Assert.Equal("failed", attempt.Status);
+        Assert.Equal("planning.provider_failure", attempt.ErrorCode);
     }
 
     [Fact]
@@ -414,6 +431,25 @@ public sealed class EditPlanPlannerTests
     }
 
     [Fact]
+    public async Task InvalidProviderResponseWithUnknownCostDoesNotTriggerRepair()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Provider.InvalidStructuredResponseWithUnknownCost = true;
+
+        PlanningResult.Rejected first = Assert.IsType<PlanningResult.Rejected>(
+            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+        PlanningResult.Rejected resumed = Assert.IsType<PlanningResult.Rejected>(
+            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        Assert.Equal("planning.provider_response_invalid", first.ErrorCode);
+        Assert.Equal("planning.cost_unknown", resumed.ErrorCode);
+        Assert.Equal(1, fixture.Provider.CreatePlanCount);
+        PlanningAttemptRecord attempt = Assert.Single(fixture.Attempts.Attempts);
+        Assert.Equal("failed", attempt.Status);
+        Assert.Null(attempt.ActualCostUsd);
+    }
+
+    [Fact]
     public async Task ReorderedProviderClipsGetContiguousOutputTimeline()
     {
         PlanningFixture fixture = PlanningFixture.Create();
@@ -601,10 +637,12 @@ public sealed class EditPlanPlannerTests
         public bool InvalidFirstResponse { get; set; }
         public bool InvalidStructuredFirstResponse { get; set; }
         public bool InvalidStructuredResponse { get; set; }
+        public bool InvalidStructuredResponseWithUnknownCost { get; set; }
         public bool ReverseClips { get; set; }
         public string? NetworkFailure { get; set; }
         public HttpStatusCode? NetworkStatusCode { get; set; }
         public bool Timeout { get; set; }
+        public bool PermanentFailure { get; set; }
         public bool Cancel { get; set; }
         public CancellationTokenSource? CancellationToTrigger { get; set; }
         public Action? OnCreate { get; set; }
@@ -645,7 +683,7 @@ public sealed class EditPlanPlannerTests
                     "deterministic"));
         }
 
-        public Task<ProviderPlanResponse> CreatePlanAsync(
+        public Task<ProviderPlanResult> CreatePlanAsync(
             ProviderPlanningRequest request,
             CancellationToken cancellationToken)
         {
@@ -653,48 +691,71 @@ public sealed class EditPlanPlannerTests
             RepairAttempts.Add(request.RepairAttempt);
             OnCreate?.Invoke();
             if (Cancel) throw new OperationCanceledException(cancellationToken);
-            if (Timeout) throw new TaskCanceledException("The provider request timed out.");
+            if (Timeout)
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.TimedOut(
+                    "planning.provider_timeout",
+                    "The provider request timed out."));
             if (NetworkStatusCode is HttpStatusCode statusCode)
-                throw new HttpRequestException("transient provider diagnostic", null, statusCode);
-            if (NetworkFailure == "create") throw new HttpRequestException("original integration diagnostic");
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.TransientFailure(
+                    "planning.provider_transient",
+                    "transient provider diagnostic",
+                    statusCode));
+            if (NetworkFailure == "create")
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.TransientFailure(
+                    "planning.provider_transient",
+                    "original integration diagnostic"));
+            if (PermanentFailure)
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.PermanentFailure(
+                    "planning.provider_failure",
+                    "permanent provider diagnostic",
+                    HttpStatusCode.BadRequest));
             CancellationToTrigger?.Cancel();
             LastRepairAttempt = request.RepairAttempt;
+            if (InvalidStructuredResponseWithUnknownCost)
+            {
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.InvalidResponse(
+                    "planning.provider_response_invalid",
+                    "DeepSeek returned an invalid structured planning response.",
+                    null));
+            }
             if (InvalidStructuredResponse || InvalidStructuredFirstResponse && request.RepairAttempt == 0)
             {
-                throw new PlanningProviderException(
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.InvalidResponse(
+                    "planning.provider_response_invalid",
                     "DeepSeek returned an invalid structured planning response.",
-                    ActualCostUsd);
+                    ActualCostUsd));
             }
             if (ReturnUnknownSegment || (InvalidFirstResponse && request.RepairAttempt == 0))
             {
-                return Task.FromResult(response with
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.Succeeded(response with
                 {
                     VideoClips = response.VideoClips.SetItem(
                         0,
                         response.VideoClips[0] with { SegmentId = SegmentId.New() }),
                     ActualCostUsd = ActualCostUsd
-                });
+                }));
             }
 
             if (OmitLastSegment)
             {
-                return Task.FromResult(response with
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.Succeeded(response with
                 {
                     VideoClips = response.VideoClips.RemoveAt(response.VideoClips.Length - 1),
                     ActualCostUsd = ActualCostUsd
-                });
+                }));
             }
 
             if (ReverseClips)
             {
-                return Task.FromResult(response with
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.Succeeded(response with
                 {
                     VideoClips = response.VideoClips.Reverse().ToImmutableArray(),
                     ActualCostUsd = ActualCostUsd
-                });
+                }));
             }
 
-            return Task.FromResult(response with { ActualCostUsd = ActualCostUsd });
+            return Task.FromResult<ProviderPlanResult>(
+                new ProviderPlanResult.Succeeded(response with { ActualCostUsd = ActualCostUsd }));
         }
     }
 

@@ -53,15 +53,46 @@ public sealed record ProviderPlanResponse(
     ImmutableArray<ProviderCaption> Captions,
     decimal ActualCostUsd);
 
-/// <summary>Ошибка provider после выполнения платного вызова.</summary>
-public sealed class PlanningProviderException : HttpRequestException
+/// <summary>Типизированный результат обращения к provider планирования.</summary>
+public abstract record ProviderPlanResult
 {
-    /// <summary>Создаёт ошибку provider.</summary>
-    public PlanningProviderException(string message, decimal? actualCostUsd = null, Exception? innerException = null)
-        : base(message, innerException) => ActualCostUsd = actualCostUsd;
+    private ProviderPlanResult() { }
 
-    /// <summary>Фактическая стоимость вызова или <see langword="null" />, если provider её не сообщил.</summary>
-    public decimal? ActualCostUsd { get; }
+    /// <summary>Успешный структурированный ответ provider.</summary>
+    /// <param name="Response">Нейтральный payload provider; не может быть <see langword="null"/>.</param>
+    public sealed record Succeeded(ProviderPlanResponse Response) : ProviderPlanResult;
+
+    /// <summary>Ответ получен, но не соответствует ожидаемому контракту.</summary>
+    /// <param name="ErrorCode">Стабильный нейтральный код ошибки.</param>
+    /// <param name="ErrorMessage">Диагностическое сообщение без секретов.</param>
+    /// <param name="ActualCostUsd">Фактическая стоимость в USD или <see langword="null"/>, если она неизвестна.</param>
+    public sealed record InvalidResponse(
+        string ErrorCode,
+        string ErrorMessage,
+        decimal? ActualCostUsd) : ProviderPlanResult;
+
+    /// <summary>Временный транспортный сбой, допускающий повтор stage.</summary>
+    /// <param name="ErrorCode">Стабильный нейтральный код ошибки.</param>
+    /// <param name="ErrorMessage">Диагностическое сообщение без секретов.</param>
+    /// <param name="StatusCode">HTTP-статус или <see langword="null"/> для сбоя без ответа HTTP.</param>
+    public sealed record TransientFailure(
+        string ErrorCode,
+        string ErrorMessage,
+        System.Net.HttpStatusCode? StatusCode = null) : ProviderPlanResult;
+
+    /// <summary>Provider не завершил запрос за разрешённое время.</summary>
+    /// <param name="ErrorCode">Стабильный нейтральный код ошибки.</param>
+    /// <param name="ErrorMessage">Диагностическое сообщение без секретов.</param>
+    public sealed record TimedOut(string ErrorCode, string ErrorMessage) : ProviderPlanResult;
+
+    /// <summary>Постоянный отказ provider, для которого повтор stage не поможет.</summary>
+    /// <param name="ErrorCode">Стабильный нейтральный код ошибки.</param>
+    /// <param name="ErrorMessage">Диагностическое сообщение без секретов.</param>
+    /// <param name="StatusCode">HTTP-статус или <see langword="null"/>, если он отсутствует.</param>
+    public sealed record PermanentFailure(
+        string ErrorCode,
+        string ErrorMessage,
+        System.Net.HttpStatusCode? StatusCode = null) : ProviderPlanResult;
 }
 
 /// <summary>Видео-фрагмент ответа provider.</summary>
@@ -93,8 +124,8 @@ public interface IEditPlanProvider
         ProviderPlanningRequest request,
         CancellationToken cancellationToken);
 
-    /// <summary>Возвращает структурированный ответ provider.</summary>
-    Task<ProviderPlanResponse> CreatePlanAsync(
+    /// <summary>Возвращает типизированный результат обращения к provider.</summary>
+    Task<ProviderPlanResult> CreatePlanAsync(
         ProviderPlanningRequest request,
         CancellationToken cancellationToken);
 }

@@ -83,6 +83,29 @@ public sealed class PlanningStageExecutorTests
     }
 
     [Fact]
+    public async Task TypedTransientProviderFailureLeavesPlanningRetryableWithoutRepair()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        fixture.Provider.ReturnTransientFailure = true;
+
+        Assert.True(await fixture.ProcessAsync());
+
+        JobCreationRecord state = (await fixture.State.GetAsync(fixture.Job.JobId, CancellationToken.None))!;
+        StageAttemptRecord stageAttempt = (await new SqliteStageAttemptStore(fixture.ConnectionString)
+            .GetLatestAsync(fixture.Job.JobId, ProductionStage.Planning, CancellationToken.None))!;
+        EditPlanRevision? revision = await fixture.Revisions.FindApprovedAsync(
+            fixture.Job.JobId,
+            fixture.Job.VariantId,
+            CancellationToken.None);
+        Assert.Equal(JobStatus.Running, state.Progress.Status);
+        Assert.Equal(ProductionStage.Planning, state.Progress.Stage);
+        Assert.Equal(StageAttemptStatus.Retryable, stageAttempt.Status);
+        Assert.Equal("HttpRequestException", stageAttempt.ErrorCode);
+        Assert.Null(revision);
+        Assert.Equal(1, fixture.Provider.CreatePlanCount);
+    }
+
+    [Fact]
     public async Task MultiSourceAnalysisCreatesApprovedV3Plan()
     {
         await using Fixture fixture = await Fixture.CreateAsync(multiSource: true);
@@ -288,14 +311,23 @@ public sealed class PlanningStageExecutorTests
     {
         public int CreatePlanCount { get; private set; }
         public decimal EstimatedCostUsd { get; set; } = 0.01m;
+        public bool ReturnTransientFailure { get; set; }
 
         public Task<PlanningCostEstimate> EstimateCostAsync(ProviderPlanningRequest request, CancellationToken cancellationToken) =>
             Task.FromResult(new PlanningCostEstimate(EstimatedCostUsd, "test", "test"));
 
-        public Task<ProviderPlanResponse> CreatePlanAsync(ProviderPlanningRequest request, CancellationToken cancellationToken)
+        public Task<ProviderPlanResult> CreatePlanAsync(ProviderPlanningRequest request, CancellationToken cancellationToken)
         {
             CreatePlanCount++;
-            return Task.FromResult(new ProviderPlanResponse(
+            if (ReturnTransientFailure)
+            {
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.TransientFailure(
+                    "planning.provider_transient",
+                    "temporary provider failure",
+                    System.Net.HttpStatusCode.ServiceUnavailable));
+            }
+
+            ProviderPlanResponse response = new(
                 1,
                 7,
                 [.. segmentIds.Select((segmentId, index) => new ProviderVideoClip(
@@ -303,7 +335,8 @@ public sealed class PlanningStageExecutorTests
                     new OutputRange(index * 90, (index + 1) * 90),
                     CropPreset.CenterCrop))],
                 ImmutableArray<ProviderCaption>.Empty,
-                0.01m));
+                0.01m);
+            return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.Succeeded(response));
         }
     }
 

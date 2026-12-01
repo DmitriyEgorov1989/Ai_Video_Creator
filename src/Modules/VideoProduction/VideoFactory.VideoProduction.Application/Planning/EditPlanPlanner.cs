@@ -78,7 +78,8 @@ public sealed class EditPlanPlanner
     }
 
     private static bool IsTransient(System.Net.HttpStatusCode? statusCode) =>
-        statusCode is System.Net.HttpStatusCode.RequestTimeout
+        statusCode is null
+        || statusCode is System.Net.HttpStatusCode.RequestTimeout
             or System.Net.HttpStatusCode.TooManyRequests
         || (int?)statusCode >= 500;
 
@@ -206,30 +207,13 @@ public sealed class EditPlanPlanner
                     decision.Message ?? "Planning cost exceeds the job limit.");
             }
 
-            ProviderPlanResponse response;
+            ProviderPlanResult providerResult;
             PlanningAttemptRecord attemptRecord = CreateAttemptRecord(
                 request, attempt, estimate, null, "started", null);
             await attemptStore.SaveAsync(attemptRecord, cancellationToken);
             try
             {
-                response = await provider.CreatePlanAsync(attemptRequest, cancellationToken);
-            }
-            catch (PlanningProviderException exception)
-            {
-                string status = exception.ActualCostUsd is null ? "failed" : "invalid";
-                await attemptStore.SaveAsync(
-                    CompleteAttempt(attemptRecord, exception.ActualCostUsd, status, exception),
-                    CancellationToken.None);
-                if (exception.ActualCostUsd is not decimal actualCostUsd)
-                {
-                    throw;
-                }
-
-                accumulatedActualCostUsd += actualCostUsd;
-                lastError = new PlanConstructionException(
-                    "planning.provider_response_invalid",
-                    exception.Message);
-                continue;
+                providerResult = await provider.CreatePlanAsync(attemptRequest, cancellationToken);
             }
             catch (OperationCanceledException exception) when (cancellationToken.IsCancellationRequested)
             {
@@ -246,6 +230,75 @@ public sealed class EditPlanPlanner
                     CompleteAttempt(attemptRecord, null, "failed", exception),
                     CancellationToken.None);
                 throw;
+            }
+
+            ProviderPlanResponse response;
+            switch (providerResult)
+            {
+                case ProviderPlanResult.Succeeded succeeded:
+                    response = succeeded.Response;
+                    break;
+
+                case ProviderPlanResult.InvalidResponse invalid:
+                    string status = invalid.ActualCostUsd is null ? "failed" : "invalid";
+                    await attemptStore.SaveAsync(
+                        CompleteAttempt(
+                            attemptRecord,
+                            invalid.ActualCostUsd,
+                            status,
+                            invalid.ErrorCode,
+                            invalid.ErrorMessage),
+                        CancellationToken.None);
+                    if (invalid.ActualCostUsd is not decimal actualCostUsd)
+                    {
+                        return new PlanningResult.Rejected(invalid.ErrorCode, invalid.ErrorMessage);
+                    }
+
+                    accumulatedActualCostUsd += actualCostUsd;
+                    lastError = new PlanConstructionException(invalid.ErrorCode, invalid.ErrorMessage);
+                    continue;
+
+                case ProviderPlanResult.TransientFailure transient:
+                    HttpRequestException transientException = new(
+                        transient.ErrorMessage,
+                        null,
+                        transient.StatusCode);
+                    await attemptStore.SaveAsync(
+                        CompleteAttempt(
+                            attemptRecord,
+                            null,
+                            "failed",
+                            transient.ErrorCode,
+                            transient.ErrorMessage),
+                        CancellationToken.None);
+                    throw transientException;
+
+                case ProviderPlanResult.TimedOut timedOut:
+                    TimeoutException timeoutException = new(timedOut.ErrorMessage);
+                    await attemptStore.SaveAsync(
+                        CompleteAttempt(
+                            attemptRecord,
+                            null,
+                            "failed",
+                            timedOut.ErrorCode,
+                            timedOut.ErrorMessage),
+                        CancellationToken.None);
+                    throw timeoutException;
+
+                case ProviderPlanResult.PermanentFailure permanent:
+                    await attemptStore.SaveAsync(
+                        CompleteAttempt(
+                            attemptRecord,
+                            null,
+                            "failed",
+                            permanent.ErrorCode,
+                            permanent.ErrorMessage),
+                        CancellationToken.None);
+                    return new PlanningResult.Rejected(permanent.ErrorCode, permanent.ErrorMessage);
+
+                default:
+                    throw new InvalidOperationException(
+                        $"Unsupported planning provider result '{providerResult.GetType().Name}'.");
             }
 
             accumulatedActualCostUsd += response.ActualCostUsd;
@@ -367,6 +420,20 @@ public sealed class EditPlanPlanner
                 ? construction.ErrorCode
                 : exception?.GetType().Name,
             ErrorMessage = exception?.Message,
+            CompletedAt = DateTimeOffset.UtcNow
+        };
+
+    private static PlanningAttemptRecord CompleteAttempt(
+        PlanningAttemptRecord intent,
+        decimal? actualCostUsd,
+        string status,
+        string errorCode,
+        string errorMessage) => intent with
+        {
+            ActualCostUsd = actualCostUsd,
+            Status = status,
+            ErrorCode = errorCode,
+            ErrorMessage = errorMessage,
             CompletedAt = DateTimeOffset.UtcNow
         };
 
