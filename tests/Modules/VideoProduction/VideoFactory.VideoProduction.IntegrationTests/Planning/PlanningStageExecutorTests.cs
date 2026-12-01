@@ -106,6 +106,29 @@ public sealed class PlanningStageExecutorTests
     }
 
     [Fact]
+    public async Task RestartAfterUnexpectedProviderFailureDoesNotRepeatPaidCall()
+    {
+        await using Fixture fixture = await Fixture.CreateAsync();
+        fixture.Provider.ThrowUnexpectedFailure = true;
+        JobCreationRecord planning = (await fixture.State.GetAsync(
+            fixture.Job.JobId,
+            CancellationToken.None))!;
+
+        StageExecutionResult failed = await fixture.Executor.ExecuteAsync(planning, CancellationToken.None);
+        fixture.RestartExecutor();
+        StageExecutionResult resumed = await fixture.Executor.ExecuteAsync(planning, CancellationToken.None);
+
+        Assert.Equal(StageExecutionKind.Permanent, failed.Kind);
+        Assert.Equal("planning.input_invalid", failed.ErrorCode);
+        Assert.Equal(StageExecutionKind.Permanent, resumed.Kind);
+        Assert.Equal("planning.cost_unknown", resumed.ErrorCode);
+        Assert.Equal(1, fixture.Provider.CreatePlanCount);
+        PlanningCostLedger ledger = await new SqlitePlanningAttemptStore(fixture.ConnectionString)
+            .GetLedgerAsync(fixture.Job.JobId, fixture.Job.VariantId, CancellationToken.None);
+        Assert.Equal(PlanningCostLedgerState.Unknown, ledger.State);
+    }
+
+    [Fact]
     public async Task MultiSourceAnalysisCreatesApprovedV3Plan()
     {
         await using Fixture fixture = await Fixture.CreateAsync(multiSource: true);
@@ -270,17 +293,21 @@ public sealed class PlanningStageExecutorTests
 
             fixture.Provider = new TestProvider(multiSource ? [segmentId, secondSegmentId] : [segmentId]);
             EditPlanRevisionStore revisionStore = new(fixture.Revisions);
-            fixture.Executor = new PlanningStageExecutor(
-                new EditPlanPlanner(
-                    fixture.Provider,
-                    new PlanningCostPolicy(new PlanningCostPolicyOptions(0.05m)),
-                    revisionStore,
-                    new SqlitePlanningAttemptStore(fixture.ConnectionString)),
-                fixture.Artifacts,
-                fixture.Root,
-                0.05m);
+            fixture.Executor = fixture.CreateExecutor(revisionStore);
             return fixture;
         }
+
+        public void RestartExecutor() => Executor = CreateExecutor(new EditPlanRevisionStore(Revisions));
+
+        private PlanningStageExecutor CreateExecutor(IEditPlanRevisionStore revisionStore) => new(
+            new EditPlanPlanner(
+                Provider,
+                new PlanningCostPolicy(new PlanningCostPolicyOptions(0.05m)),
+                revisionStore,
+                new SqlitePlanningAttemptStore(ConnectionString)),
+            Artifacts,
+            Root,
+            0.05m);
 
         public async Task<bool> ProcessAsync()
         {
@@ -312,6 +339,7 @@ public sealed class PlanningStageExecutorTests
         public int CreatePlanCount { get; private set; }
         public decimal EstimatedCostUsd { get; set; } = 0.01m;
         public bool ReturnTransientFailure { get; set; }
+        public bool ThrowUnexpectedFailure { get; set; }
 
         public Task<PlanningCostEstimate> EstimateCostAsync(ProviderPlanningRequest request, CancellationToken cancellationToken) =>
             Task.FromResult(new PlanningCostEstimate(EstimatedCostUsd, "test", "test"));
@@ -319,6 +347,10 @@ public sealed class PlanningStageExecutorTests
         public Task<ProviderPlanResult> CreatePlanAsync(ProviderPlanningRequest request, CancellationToken cancellationToken)
         {
             CreatePlanCount++;
+            if (ThrowUnexpectedFailure)
+            {
+                throw new InvalidOperationException("simulated adapter mapping failure");
+            }
             if (ReturnTransientFailure)
             {
                 return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.TransientFailure(

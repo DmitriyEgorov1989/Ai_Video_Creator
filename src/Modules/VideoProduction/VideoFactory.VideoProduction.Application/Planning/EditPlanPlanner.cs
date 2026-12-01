@@ -231,6 +231,13 @@ public sealed class EditPlanPlanner
                     CancellationToken.None);
                 throw;
             }
+            catch (Exception exception)
+            {
+                await attemptStore.SaveAsync(
+                    CompleteAttempt(attemptRecord, null, "failed", exception),
+                    CancellationToken.None);
+                throw;
+            }
 
             ProviderPlanResponse response;
             switch (providerResult)
@@ -380,6 +387,13 @@ public sealed class EditPlanPlanner
                     CompleteAttempt(attemptRecord, response.ActualCostUsd, "invalid", exception),
                     CancellationToken.None);
                 lastError = exception;
+            }
+            catch (Exception exception)
+            {
+                await attemptStore.SaveAsync(
+                    CompleteAttempt(attemptRecord, response.ActualCostUsd, "failed", exception),
+                    CancellationToken.None);
+                throw;
             }
         }
 

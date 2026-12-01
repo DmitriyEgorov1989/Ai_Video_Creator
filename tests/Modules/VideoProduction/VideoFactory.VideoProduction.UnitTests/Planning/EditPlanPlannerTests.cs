@@ -450,6 +450,44 @@ public sealed class EditPlanPlannerTests
     }
 
     [Fact]
+    public async Task UnexpectedProviderFailureCompletesAttemptAsUnknownAndBlocksRestart()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Provider.UnexpectedFailure = true;
+
+        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+        PlanningResult.Rejected resumed = Assert.IsType<PlanningResult.Rejected>(
+            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        Assert.Equal("simulated adapter mapping failure", exception.Message);
+        Assert.Equal("planning.cost_unknown", resumed.ErrorCode);
+        Assert.Equal(1, fixture.Provider.CreatePlanCount);
+        PlanningAttemptRecord attempt = Assert.Single(fixture.Attempts.Attempts);
+        Assert.Equal("failed", attempt.Status);
+        Assert.Null(attempt.ActualCostUsd);
+        Assert.Equal(nameof(InvalidOperationException), attempt.ErrorCode);
+        Assert.NotNull(attempt.CompletedAt);
+    }
+
+    [Fact]
+    public async Task UnexpectedFailureAfterPaidResponseCompletesAttemptWithKnownCost()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Store.FailOnFind = true;
+
+        InvalidOperationException exception = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        Assert.Equal("simulated post-response mapping failure", exception.Message);
+        PlanningAttemptRecord attempt = Assert.Single(fixture.Attempts.Attempts);
+        Assert.Equal("failed", attempt.Status);
+        Assert.Equal(fixture.Provider.ActualCostUsd, attempt.ActualCostUsd);
+        Assert.Equal(nameof(InvalidOperationException), attempt.ErrorCode);
+        Assert.NotNull(attempt.CompletedAt);
+    }
+
+    [Fact]
     public async Task ReorderedProviderClipsGetContiguousOutputTimeline()
     {
         PlanningFixture fixture = PlanningFixture.Create();
@@ -643,6 +681,7 @@ public sealed class EditPlanPlannerTests
         public HttpStatusCode? NetworkStatusCode { get; set; }
         public bool Timeout { get; set; }
         public bool PermanentFailure { get; set; }
+        public bool UnexpectedFailure { get; set; }
         public bool Cancel { get; set; }
         public CancellationTokenSource? CancellationToTrigger { get; set; }
         public Action? OnCreate { get; set; }
@@ -690,6 +729,7 @@ public sealed class EditPlanPlannerTests
             CreatePlanCount++;
             RepairAttempts.Add(request.RepairAttempt);
             OnCreate?.Invoke();
+            if (UnexpectedFailure) throw new InvalidOperationException("simulated adapter mapping failure");
             if (Cancel) throw new OperationCanceledException(cancellationToken);
             if (Timeout)
                 return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.TimedOut(
@@ -797,6 +837,7 @@ public sealed class EditPlanPlannerTests
         public int SaveCount { get; private set; }
         public EditPlanRevision? ParentApproved { get; set; }
         public bool CancelOnFind { get; set; }
+        public bool FailOnFind { get; set; }
         public Func<PlanningAttemptRecord, Task>? CompleteAttempt { get; set; }
 
         public Task<EditPlanRevision?> FindParentApprovedAsync(
@@ -827,6 +868,7 @@ public sealed class EditPlanPlannerTests
             CancellationToken cancellationToken)
         {
             if (CancelOnFind) throw new OperationCanceledException(cancellationToken);
+            if (FailOnFind) throw new InvalidOperationException("simulated post-response mapping failure");
             return Task.FromResult(revision is { JobId: var storedJob, VariantId: var storedVariant, PlanHash: var storedHash }
                 && storedJob == jobId
                 && storedVariant == variantId
