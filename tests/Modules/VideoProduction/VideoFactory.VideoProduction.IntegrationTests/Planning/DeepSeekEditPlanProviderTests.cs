@@ -112,27 +112,245 @@ public sealed class DeepSeekEditPlanProviderTests
     }
 
     [Fact]
-    public async Task RejectsNullRequiredPlanMemberAsProviderError()
+    public async Task RecordedMalformedResponseIsRejectedBeforeMapping()
+    {
+        string response = await File.ReadAllTextAsync(Path.Combine(
+            AppContext.BaseDirectory,
+            "Planning",
+            "Fixtures",
+            "deepseek-malformed-response.v1.json"));
+        CapturingHandler handler = new(response);
+        using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        IEditPlanProvider provider = new DeepSeekEditPlanProvider(
+            client,
+            new DeepSeekProviderOptions
+            {
+                ApiKey = "test-key",
+                InputCacheHitPriceUsdPerMillionTokens = 0.003m,
+                InputCacheMissPriceUsdPerMillionTokens = 0.15m,
+                OutputPriceUsdPerMillionTokens = 0.6m
+            });
+
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            PlanningProviderException exception = await Assert.ThrowsAsync<PlanningProviderException>(() =>
+                provider.CreatePlanAsync(
+                    CreateRequest(new SegmentId(new Guid("11111111-1111-1111-1111-111111111111"))),
+                    CancellationToken.None));
+
+            Assert.Equal("DeepSeek returned an invalid structured planning response.", exception.Message);
+            Assert.Equal(0.000002406m, exception.ActualCostUsd);
+            Assert.Null(exception.InnerException);
+        }
+    }
+
+    [Theory]
+    [InlineData("choices-null", true)]
+    [InlineData("choices-empty", true)]
+    [InlineData("choice-null", true)]
+    [InlineData("message-null", true)]
+    [InlineData("role-invalid", true)]
+    [InlineData("finish-reason-invalid", true)]
+    [InlineData("content-empty", true)]
+    [InlineData("usage-null", false)]
+    [InlineData("prompt-tokens-missing", false)]
+    [InlineData("completion-tokens-missing", false)]
+    [InlineData("prompt-tokens-negative", false)]
+    [InlineData("completion-tokens-negative", false)]
+    [InlineData("cache-hit-tokens-negative", false)]
+    [InlineData("cache-miss-tokens-negative", false)]
+    [InlineData("cache-tokens-inconsistent", false)]
+    [InlineData("total-tokens-inconsistent", false)]
+    public async Task RejectsMalformedEnvelope(string scenario, bool hasKnownCost)
+    {
+        SegmentId segmentId = SegmentId.New();
+        JsonNode response = JsonNode.Parse(JsonResponse(segmentId))!;
+        ApplyEnvelopeMutation(response, scenario);
+        CapturingHandler handler = new(response.ToJsonString());
+        using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
+
+        PlanningProviderException exception = await Assert.ThrowsAsync<PlanningProviderException>(() =>
+            provider.CreatePlanAsync(CreateRequest(segmentId), CancellationToken.None));
+
+        Assert.Equal("DeepSeek returned an invalid structured planning response.", exception.Message);
+        Assert.Equal(hasKnownCost ? 0.000002406m : null, exception.ActualCostUsd);
+        Assert.Null(exception.InnerException);
+    }
+
+    [Fact]
+    public async Task AcceptsMissingOptionalCacheAndTotalTokenCounters()
+    {
+        SegmentId segmentId = SegmentId.New();
+        JsonNode response = JsonNode.Parse(JsonResponse(segmentId))!;
+        JsonObject usage = response["usage"]!.AsObject();
+        usage.Remove("prompt_cache_hit_tokens");
+        usage.Remove("prompt_cache_miss_tokens");
+        usage.Remove("total_tokens");
+        CapturingHandler handler = new(response.ToJsonString());
+        using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
+
+        ProviderPlanResponse result = await provider.CreatePlanAsync(
+            CreateRequest(segmentId),
+            CancellationToken.None);
+
+        Assert.Equal(0.0000027m, result.ActualCostUsd);
+    }
+
+    [Theory]
+    [InlineData("prompt_cache_hit_tokens")]
+    [InlineData("prompt_cache_miss_tokens")]
+    public async Task DerivesMissingOptionalCacheCounterFromPromptTotal(string missingCounter)
+    {
+        SegmentId segmentId = SegmentId.New();
+        JsonNode response = JsonNode.Parse(JsonResponse(segmentId))!;
+        response["usage"]!.AsObject().Remove(missingCounter);
+        CapturingHandler handler = new(response.ToJsonString());
+        using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
+
+        ProviderPlanResponse result = await provider.CreatePlanAsync(
+            CreateRequest(segmentId),
+            CancellationToken.None);
+
+        Assert.Equal(0.000002406m, result.ActualCostUsd);
+    }
+
+    [Theory]
+    [InlineData("schema-version-missing")]
+    [InlineData("schema-version-unsupported")]
+    [InlineData("seed-missing")]
+    [InlineData("video-clips-null")]
+    [InlineData("video-clip-null")]
+    [InlineData("segment-id-empty")]
+    [InlineData("segment-id-invalid")]
+    [InlineData("output-null")]
+    [InlineData("start-frame-missing")]
+    [InlineData("start-frame-negative")]
+    [InlineData("end-frame-not-after-start")]
+    [InlineData("crop-null")]
+    [InlineData("crop-numeric")]
+    [InlineData("captions-null")]
+    [InlineData("caption-null")]
+    [InlineData("caption-text-empty")]
+    [InlineData("caption-output-null")]
+    public async Task RejectsMalformedPlanBeforeMapping(string scenario)
+    {
+        SegmentId segmentId = SegmentId.New();
+        JsonNode response = JsonNode.Parse(JsonResponse(segmentId, includeCaption: true))!;
+        JsonNode plan = JsonNode.Parse(response["choices"]![0]!["message"]!["content"]!.GetValue<string>())!;
+        ApplyPlanMutation(plan, scenario);
+        response["choices"]![0]!["message"]!["content"] = plan.ToJsonString();
+        CapturingHandler handler = new(response.ToJsonString());
+        using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
+
+        PlanningProviderException exception = await Assert.ThrowsAsync<PlanningProviderException>(() =>
+            provider.CreatePlanAsync(CreateRequest(segmentId), CancellationToken.None));
+
+        Assert.Equal("DeepSeek returned an invalid structured planning response.", exception.Message);
+        Assert.Equal(0.000002406m, exception.ActualCostUsd);
+        Assert.Null(exception.InnerException);
+    }
+
+    [Theory]
+    [InlineData("seed", 2_147_483_648L)]
+    [InlineData("startFrame", 2_147_483_648L)]
+    public async Task RejectsUnrepresentablePlanNumbersAsProviderError(string field, long value)
     {
         SegmentId segmentId = SegmentId.New();
         JsonNode response = JsonNode.Parse(JsonResponse(segmentId))!;
         JsonNode plan = JsonNode.Parse(response["choices"]![0]!["message"]!["content"]!.GetValue<string>())!;
-        plan["videoClips"]![0]!["output"] = null;
+        if (field == "seed")
+        {
+            plan["seed"] = value;
+        }
+        else
+        {
+            plan["videoClips"]![0]!["output"]![field] = value;
+        }
         response["choices"]![0]!["message"]!["content"] = plan.ToJsonString();
         CapturingHandler handler = new(response.ToJsonString());
         using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
-        DeepSeekEditPlanProvider provider = new(client, new DeepSeekProviderOptions { ApiKey = "test-key" });
+        IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
 
         PlanningProviderException exception = await Assert.ThrowsAsync<PlanningProviderException>(() =>
-            provider.CreatePlanAsync(
-                new ProviderPlanningRequest(null, EditTempo.Dynamic, null, false,
-                    [new ProviderSegment(segmentId, 2_000_000)]),
-                CancellationToken.None));
+            provider.CreatePlanAsync(CreateRequest(segmentId), CancellationToken.None));
 
-        Assert.Contains("invalid values", exception.Message, StringComparison.Ordinal);
+        Assert.Equal("DeepSeek returned an invalid structured planning response.", exception.Message);
+        Assert.IsType<JsonException>(exception.InnerException);
     }
 
-    private static string JsonResponse(SegmentId segmentId) => JsonSerializer.Serialize(new
+    private static ProviderPlanningRequest CreateRequest(SegmentId segmentId) =>
+        new(null, EditTempo.Dynamic, null, false, [new ProviderSegment(segmentId, 2_000_000)]);
+
+    private static DeepSeekProviderOptions CreateOptions() => new()
+    {
+        ApiKey = "test-key",
+        InputCacheHitPriceUsdPerMillionTokens = 0.003m,
+        InputCacheMissPriceUsdPerMillionTokens = 0.15m,
+        OutputPriceUsdPerMillionTokens = 0.6m
+    };
+
+    private static void ApplyEnvelopeMutation(JsonNode response, string scenario)
+    {
+        JsonObject root = response.AsObject();
+        JsonObject usage = root["usage"]!.AsObject();
+        JsonObject choice = root["choices"]![0]!.AsObject();
+        JsonObject message = choice["message"]!.AsObject();
+        switch (scenario)
+        {
+            case "choices-null": root["choices"] = null; break;
+            case "choices-empty": root["choices"] = new JsonArray(); break;
+            case "choice-null": root["choices"] = new JsonArray((JsonNode?)null); break;
+            case "message-null": choice["message"] = null; break;
+            case "role-invalid": message["role"] = "tool"; break;
+            case "finish-reason-invalid": choice["finish_reason"] = "length"; break;
+            case "content-empty": message["content"] = " "; break;
+            case "usage-null": root["usage"] = null; break;
+            case "prompt-tokens-missing": usage.Remove("prompt_tokens"); break;
+            case "completion-tokens-missing": usage.Remove("completion_tokens"); break;
+            case "prompt-tokens-negative": usage["prompt_tokens"] = -1; break;
+            case "completion-tokens-negative": usage["completion_tokens"] = -1; break;
+            case "cache-hit-tokens-negative": usage["prompt_cache_hit_tokens"] = -1; break;
+            case "cache-miss-tokens-negative": usage["prompt_cache_miss_tokens"] = -1; break;
+            case "cache-tokens-inconsistent": usage["prompt_cache_miss_tokens"] = 9; break;
+            case "total-tokens-inconsistent": usage["total_tokens"] = 13; break;
+            default: throw new ArgumentOutOfRangeException(nameof(scenario));
+        }
+    }
+
+    private static void ApplyPlanMutation(JsonNode plan, string scenario)
+    {
+        JsonObject root = plan.AsObject();
+        JsonObject clip = root["videoClips"]![0]!.AsObject();
+        JsonObject output = clip["output"]!.AsObject();
+        JsonObject caption = root["captions"]![0]!.AsObject();
+        switch (scenario)
+        {
+            case "schema-version-missing": root.Remove("schemaVersion"); break;
+            case "schema-version-unsupported": root["schemaVersion"] = 2; break;
+            case "seed-missing": root.Remove("seed"); break;
+            case "video-clips-null": root["videoClips"] = null; break;
+            case "video-clip-null": root["videoClips"] = new JsonArray((JsonNode?)null); break;
+            case "segment-id-empty": clip["segmentId"] = Guid.Empty.ToString(); break;
+            case "segment-id-invalid": clip["segmentId"] = "not-a-guid"; break;
+            case "output-null": clip["output"] = null; break;
+            case "start-frame-missing": output.Remove("startFrame"); break;
+            case "start-frame-negative": output["startFrame"] = -1; break;
+            case "end-frame-not-after-start": output["endFrame"] = 0; break;
+            case "crop-null": clip["crop"] = null; break;
+            case "crop-numeric": clip["crop"] = "0"; break;
+            case "captions-null": root["captions"] = null; break;
+            case "caption-null": root["captions"] = new JsonArray((JsonNode?)null); break;
+            case "caption-text-empty": caption["text"] = " "; break;
+            case "caption-output-null": caption["output"] = null; break;
+            default: throw new ArgumentOutOfRangeException(nameof(scenario));
+        }
+    }
+
+    private static string JsonResponse(SegmentId segmentId, bool includeCaption = false) => JsonSerializer.Serialize(new
     {
         id = "test-completion",
         model = "deepseek-flash",
@@ -158,7 +376,9 @@ public sealed class DeepSeekEditPlanProviderTests
                                 crop = "Fit"
                             }
                         },
-                        captions = Array.Empty<object>()
+                        captions = includeCaption
+                            ? new[] { new { text = "Caption", output = new { startFrame = 0, endFrame = 30 } } }
+                            : Array.Empty<object>()
                     })
                 }
             }

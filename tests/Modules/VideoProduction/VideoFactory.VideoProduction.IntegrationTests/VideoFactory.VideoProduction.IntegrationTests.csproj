@@ -22,4 +22,8 @@
     <ProjectReference Include="../VideoFactory.VideoProduction.ProcessRunnerFake/VideoFactory.VideoProduction.ProcessRunnerFake.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Content Include="Planning/Fixtures/**/*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

@@ -48,6 +48,9 @@ public sealed class DeepSeekProviderOptions
 /// </summary>
 public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
 {
+    private const string InvalidStructuredResponseMessage =
+        "DeepSeek returned an invalid structured planning response.";
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         Converters = { new JsonStringEnumConverter() }
@@ -149,28 +152,14 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
                 exception);
         }
 
-        DeepSeekChoice? choice = providerResponse.Choices?.FirstOrDefault();
+        ValidatedUsage usage = ValidateUsage(providerResponse.Usage);
         decimal actualCostUsd = DeepSeekCostCalculator.Calculate(
-            providerResponse.Usage?.PromptCacheHitTokens ?? 0,
-            providerResponse.Usage?.PromptCacheMissTokens
-                ?? providerResponse.Usage?.PromptTokens
-                ?? 0,
-            providerResponse.Usage?.CompletionTokens ?? 0,
+            usage.PromptCacheHitTokens,
+            usage.PromptCacheMissTokens,
+            usage.CompletionTokens,
             options);
-        if (choice?.FinishReason is not "stop")
-        {
-            throw new PlanningProviderException(
-                $"DeepSeek stopped before a complete planning response (finish_reason: {choice?.FinishReason ?? "missing"}).",
-                actualCostUsd);
-        }
-
-        string? content = choice.Message?.Content;
-        if (string.IsNullOrWhiteSpace(content))
-        {
-            throw new PlanningProviderException(
-                "DeepSeek returned an empty structured planning response.",
-                actualCostUsd);
-        }
+        DeepSeekChoice choice = ValidateChoices(providerResponse.Choices, actualCostUsd);
+        string content = choice.Message!.Content!;
 
         DeepSeekPlanDocument plan;
         try
@@ -181,68 +170,121 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
         catch (JsonException exception)
         {
             throw new PlanningProviderException(
-                "DeepSeek returned an invalid structured planning response.",
+                InvalidStructuredResponseMessage,
                 actualCostUsd,
                 exception);
         }
 
-        try
-        {
-            if (plan.VideoClips is null || plan.Captions is null)
-            {
-                throw new FormatException("The provider omitted a required plan collection.");
-            }
+        ValidatePlan(plan, actualCostUsd);
+        return new ProviderPlanResponse(
+            plan.SchemaVersion!.Value,
+            plan.Seed!.Value,
+            plan.VideoClips!.Select(clip => MapVideoClip(clip!)).ToImmutableArray(),
+            plan.Captions!.Select(caption => MapCaption(caption!)).ToImmutableArray(),
+            actualCostUsd);
+    }
 
-            return new ProviderPlanResponse(
-                plan.SchemaVersion,
-                plan.Seed,
-                plan.VideoClips.Select(MapVideoClip).ToImmutableArray(),
-                plan.Captions.Select(MapCaption).ToImmutableArray(),
-                actualCostUsd);
-        }
-        catch (Exception exception) when (exception is ArgumentException or FormatException)
+    private static ValidatedUsage ValidateUsage(DeepSeekUsage? usage)
+    {
+        if (usage?.PromptTokens is not int promptTokens
+            || usage.CompletionTokens is not int completionTokens
+            || promptTokens < 0
+            || completionTokens < 0)
         {
-            throw new PlanningProviderException(
-                "DeepSeek returned a structured plan with invalid values.",
-                actualCostUsd,
-                exception);
+            throw InvalidResponse();
+        }
+
+        int cacheHitTokens = usage.PromptCacheHitTokens
+            ?? (usage.PromptCacheMissTokens is int reportedMissTokens
+                ? promptTokens - reportedMissTokens
+                : 0);
+        int cacheMissTokens = usage.PromptCacheMissTokens ?? (promptTokens - cacheHitTokens);
+        if (cacheHitTokens < 0
+            || cacheMissTokens < 0
+            || cacheHitTokens > promptTokens
+            || cacheHitTokens + (long)cacheMissTokens != promptTokens
+            || usage.TotalTokens is int totalTokens
+                && (totalTokens < 0 || promptTokens + (long)completionTokens != totalTokens))
+        {
+            throw InvalidResponse();
+        }
+
+        return new ValidatedUsage(cacheHitTokens, cacheMissTokens, completionTokens);
+    }
+
+    private static DeepSeekChoice ValidateChoices(
+        IReadOnlyList<DeepSeekChoice?>? choices,
+        decimal actualCostUsd)
+    {
+        if (choices is null || choices.Count == 0 || choices.Any(choice => choice is null))
+        {
+            throw InvalidResponse(actualCostUsd);
+        }
+
+        DeepSeekChoice choice = choices[0]!;
+        if (choice.Message is null
+            || !string.Equals(choice.Message.Role, "assistant", StringComparison.OrdinalIgnoreCase)
+            || string.IsNullOrWhiteSpace(choice.Message.Content)
+            || !string.Equals(choice.FinishReason, "stop", StringComparison.Ordinal))
+        {
+            throw InvalidResponse(actualCostUsd);
+        }
+
+        return choice;
+    }
+
+    private static void ValidatePlan(DeepSeekPlanDocument plan, decimal actualCostUsd)
+    {
+        if (plan.SchemaVersion != 1
+            || plan.Seed is null
+            || plan.VideoClips is null
+            || plan.Captions is null
+            || plan.VideoClips.Any(clip => !IsValid(clip))
+            || plan.Captions.Any(caption => !IsValid(caption)))
+        {
+            throw InvalidResponse(actualCostUsd);
         }
     }
 
-    private static ProviderVideoClip MapVideoClip(DeepSeekVideoClip? clip)
+    private static bool IsValid(DeepSeekVideoClip? clip) =>
+        clip is not null
+        && Guid.TryParse(clip.SegmentId, out Guid segmentId)
+        && segmentId != Guid.Empty
+        && IsValid(clip.Output)
+        && (string.Equals(clip.Crop, nameof(CropPreset.Fit), StringComparison.OrdinalIgnoreCase)
+            || string.Equals(clip.Crop, nameof(CropPreset.CenterCrop), StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsValid(DeepSeekCaption? caption) =>
+        caption is not null
+        && !string.IsNullOrWhiteSpace(caption.Text)
+        && IsValid(caption.Output);
+
+    private static bool IsValid(DeepSeekOutputRange? output) =>
+        output?.StartFrame is int startFrame
+        && output.EndFrame is int endFrame
+        && startFrame >= 0
+        && endFrame > startFrame;
+
+    private static PlanningProviderException InvalidResponse(decimal? actualCostUsd = null) =>
+        new(InvalidStructuredResponseMessage, actualCostUsd);
+
+    private static ProviderVideoClip MapVideoClip(DeepSeekVideoClip clip)
     {
-        if (clip?.Output is null)
-        {
-            throw new FormatException("The provider omitted a required video clip value.");
-        }
-
-        if (!Guid.TryParse(clip.SegmentId, out Guid segmentGuid))
-        {
-            throw new FormatException("The provider returned an invalid segment ID.");
-        }
-
-        if (!Enum.TryParse(clip.Crop, ignoreCase: true, out CropPreset crop))
-        {
-            throw new FormatException("The provider returned an unsupported crop preset.");
-        }
+        _ = Guid.TryParse(clip.SegmentId, out Guid segmentGuid);
+        CropPreset crop = string.Equals(clip.Crop, nameof(CropPreset.Fit), StringComparison.OrdinalIgnoreCase)
+            ? CropPreset.Fit
+            : CropPreset.CenterCrop;
 
         return new ProviderVideoClip(
             new SegmentId(segmentGuid),
-            new OutputRange(clip.Output.StartFrame, clip.Output.EndFrame),
+            new OutputRange(clip.Output!.StartFrame!.Value, clip.Output.EndFrame!.Value),
             crop);
     }
 
-    private static ProviderCaption MapCaption(DeepSeekCaption? caption)
-    {
-        if (caption?.Output is null || string.IsNullOrWhiteSpace(caption.Text))
-        {
-            throw new FormatException("The provider omitted a required caption value.");
-        }
-
-        return new ProviderCaption(
-            caption.Text,
-            new OutputRange(caption.Output.StartFrame, caption.Output.EndFrame));
-    }
+    private static ProviderCaption MapCaption(DeepSeekCaption caption) =>
+        new(
+            caption.Text!,
+            new OutputRange(caption.Output!.StartFrame!.Value, caption.Output.EndFrame!.Value));
 
     private static string BuildSystemInstruction() =>
         "Return JSON only. Select video clips only from the supplied allowedSegments. " +
@@ -309,7 +351,7 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
     private sealed record DeepSeekResponseFormat(string Type);
 
     private sealed record DeepSeekResponse(
-        IReadOnlyList<DeepSeekChoice>? Choices,
+        IReadOnlyList<DeepSeekChoice?>? Choices,
         DeepSeekUsage? Usage);
 
     private sealed record DeepSeekChoice(
@@ -319,21 +361,24 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
     private sealed class DeepSeekUsage
     {
         [JsonPropertyName("prompt_tokens")]
-        public int PromptTokens { get; init; }
+        public int? PromptTokens { get; init; }
 
         [JsonPropertyName("completion_tokens")]
-        public int CompletionTokens { get; init; }
+        public int? CompletionTokens { get; init; }
+
+        [JsonPropertyName("total_tokens")]
+        public int? TotalTokens { get; init; }
 
         [JsonPropertyName("prompt_cache_hit_tokens")]
-        public int PromptCacheHitTokens { get; init; }
+        public int? PromptCacheHitTokens { get; init; }
 
         [JsonPropertyName("prompt_cache_miss_tokens")]
-        public int PromptCacheMissTokens { get; init; }
+        public int? PromptCacheMissTokens { get; init; }
     }
 
     private sealed record DeepSeekPlanDocument(
-        int SchemaVersion,
-        int Seed,
+        int? SchemaVersion,
+        int? Seed,
         IReadOnlyList<DeepSeekVideoClip?>? VideoClips,
         IReadOnlyList<DeepSeekCaption?>? Captions);
 
@@ -344,7 +389,12 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
 
     private sealed record DeepSeekCaption(string? Text, DeepSeekOutputRange? Output);
 
-    private sealed record DeepSeekOutputRange(int StartFrame, int EndFrame);
+    private sealed record DeepSeekOutputRange(int? StartFrame, int? EndFrame);
+
+    private sealed record ValidatedUsage(
+        int PromptCacheHitTokens,
+        int PromptCacheMissTokens,
+        int CompletionTokens);
 }
 
 /// <summary>Выполняет расчёт стоимости DeepSeek в долларах США.</summary>

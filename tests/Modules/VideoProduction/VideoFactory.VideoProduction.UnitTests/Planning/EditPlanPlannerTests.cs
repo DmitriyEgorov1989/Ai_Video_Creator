@@ -398,6 +398,22 @@ public sealed class EditPlanPlannerTests
     }
 
     [Fact]
+    public async Task RepeatedInvalidStructuredProviderResponseIsRejectedAndNotSaved()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Provider.InvalidStructuredResponse = true;
+
+        PlanningResult.Rejected rejected = Assert.IsType<PlanningResult.Rejected>(
+            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        Assert.Equal("planning.provider_response_invalid", rejected.ErrorCode);
+        Assert.Equal(0, fixture.Store.SaveCount);
+        Assert.Equal(2, fixture.Provider.CreatePlanCount);
+        Assert.Equal(["invalid", "invalid"], fixture.Attempts.Attempts.Select(attempt => attempt.Status));
+        Assert.All(fixture.Attempts.Attempts, attempt => Assert.Equal(0.01m, attempt.ActualCostUsd));
+    }
+
+    [Fact]
     public async Task ReorderedProviderClipsGetContiguousOutputTimeline()
     {
         PlanningFixture fixture = PlanningFixture.Create();
@@ -584,6 +600,7 @@ public sealed class EditPlanPlannerTests
         public bool OmitLastSegment { get; set; }
         public bool InvalidFirstResponse { get; set; }
         public bool InvalidStructuredFirstResponse { get; set; }
+        public bool InvalidStructuredResponse { get; set; }
         public bool ReverseClips { get; set; }
         public string? NetworkFailure { get; set; }
         public HttpStatusCode? NetworkStatusCode { get; set; }
@@ -642,12 +659,11 @@ public sealed class EditPlanPlannerTests
             if (NetworkFailure == "create") throw new HttpRequestException("original integration diagnostic");
             CancellationToTrigger?.Cancel();
             LastRepairAttempt = request.RepairAttempt;
-            if (InvalidStructuredFirstResponse && request.RepairAttempt == 0)
+            if (InvalidStructuredResponse || InvalidStructuredFirstResponse && request.RepairAttempt == 0)
             {
                 throw new PlanningProviderException(
-                    "The provider returned a structured plan with invalid values.",
-                    ActualCostUsd,
-                    new FormatException("The provider returned an invalid crop preset."));
+                    "DeepSeek returned an invalid structured planning response.",
+                    ActualCostUsd);
             }
             if (ReturnUnknownSegment || (InvalidFirstResponse && request.RepairAttempt == 0))
             {
