@@ -158,6 +158,10 @@ public sealed class SequentialJobProcessor
             // Исходная диагностика хранится в SQLite, а не выводится в обычный журнал.
             result = StageExecutionResult.Retryable(exception.GetType().Name, exception.Message);
         }
+        catch (Exception exception)
+        {
+            result = StageExecutionResult.Permanent(exception.GetType().Name, exception.Message);
+        }
         finally
         {
             cancellationCoordinator?.Unregister(job.JobId);

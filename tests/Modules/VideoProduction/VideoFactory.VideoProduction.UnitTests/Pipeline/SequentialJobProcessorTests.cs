@@ -32,6 +32,36 @@ public sealed class SequentialJobProcessorTests
     }
 
     [Fact]
+    public async Task UnexpectedStageFailurePermanentlyFailsJobWithOriginalDiagnostic()
+    {
+        FakeStateStore state = new();
+        FakeAttemptStore attempts = new();
+        SequentialJobProcessor processor = new(
+            new FakeQueue(CreateJob()),
+            state,
+            attempts,
+            new UnexpectedFailureExecutor());
+
+        Assert.True(await processor.ProcessNextAsync(
+            "worker",
+            TimeSpan.FromMinutes(1),
+            TimeSpan.FromHours(1),
+            3,
+            CancellationToken.None));
+
+        Assert.Equal(JobStatus.Failed, state.NextProgress?.Status);
+        Assert.Equal(StageAttemptStatus.Permanent, attempts.Last?.Status);
+        Assert.Equal(nameof(InvalidOperationException), attempts.Last?.ErrorCode);
+        Assert.Equal("private provider message", attempts.Last?.ErrorMessage);
+    }
+
+    private sealed class UnexpectedFailureExecutor : IJobStageExecutor
+    {
+        public Task<StageExecutionResult> ExecuteAsync(JobCreationRecord job, CancellationToken token) =>
+            throw new InvalidOperationException("private provider message");
+    }
+
+    [Fact]
     public async Task ProcessesOneClaimedJobAndPersistsNextStage()
     {
         JobCreationRecord job = CreateJob();
