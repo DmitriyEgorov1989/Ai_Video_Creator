@@ -11,11 +11,292 @@ using Microsoft.Extensions.Logging;
 using System.Collections.Immutable;
 using System.Security.Cryptography;
 using VideoFactory.VideoProduction.Application.Variants;
+using VideoFactory.VideoProduction.Application.StyleProfiles;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 
 namespace VideoFactory.Bot.Tests.Telegram;
 
 public sealed class TelegramUpdateHandlerTests
 {
+    [Fact]
+    public async Task TemplatesOpensProfileLibraryWithoutReplacingProductionInstruction()
+    {
+        FakePersistentIntakeStore intake = new();
+        FakeResponder responder = new();
+        TelegramUpdateHandler handler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions(),
+            new FakeDownloader(),
+            new FakeArtifactStore(),
+            intake,
+            responder);
+
+        await handler.HandleAsync(
+            new TelegramUpdate(123456789, 123456789, "Шаблоны", null) { UpdateId = 10 },
+            CancellationToken.None);
+
+        Assert.Null(intake.Instruction);
+        TelegramReply reply = Assert.Single(responder.Replies);
+        Assert.Contains(
+            reply.InlineKeyboard!.SelectMany(row => row),
+            button => button.Text.Contains("Без шаблона", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task AddedTemplateNameDoesNotBecomeProductionInstruction()
+    {
+        FakePersistentIntakeStore intake = new();
+        FakeStyleProfileStore profiles = new();
+        TelegramUpdateHandler handler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions(),
+            new FakeDownloader(),
+            new FakeArtifactStore(),
+            intake,
+            new FakeResponder(),
+            styleProfileStore: profiles);
+
+        await handler.HandleAsync(
+            new TelegramCallbackQuery(123456789, 123456789, "style-profile:add"),
+            CancellationToken.None);
+        await handler.HandleAsync(
+            new TelegramUpdate(123456789, 123456789, "Динамичный обзор", null) { UpdateId = 11 },
+            CancellationToken.None);
+
+        Assert.Null(intake.Instruction);
+        Assert.Equal("Динамичный обзор", profiles.OpenIntake?.Name);
+        Assert.Equal(StyleProfileIntakeStatus.AwaitingReferenceVideo, profiles.OpenIntake?.Status);
+    }
+
+    [Fact]
+    public async Task TemplateAcceptsOneReferenceWithoutAddingProductionSource()
+    {
+        FakeDownloader downloader = new();
+        FakePersistentIntakeStore intake = new();
+        FakeStyleProfileStore profiles = new();
+        TelegramUpdateHandler handler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions { MaxInputFileBytes = 1_000 },
+            downloader,
+            new FakeArtifactStore(),
+            intake,
+            new FakeResponder(),
+            styleProfileStore: profiles);
+        await handler.HandleAsync(new TelegramCallbackQuery(123456789, 123456789, "style-profile:add"), CancellationToken.None);
+        await handler.HandleAsync(new TelegramUpdate(123456789, 123456789, "Обзор", null), CancellationToken.None);
+        TelegramMediaInput media = new("file", "unique", 100, "video/mp4", "reference.mp4");
+
+        await handler.HandleAsync(new TelegramUpdate(123456789, 123456789, null, media) { UpdateId = 12 }, CancellationToken.None);
+        await handler.HandleAsync(new TelegramUpdate(123456789, 123456789, null, media) { UpdateId = 13 }, CancellationToken.None);
+
+        Assert.Equal(StyleProfileIntakeStatus.Analyzing, profiles.OpenIntake?.Status);
+        Assert.NotNull(profiles.OpenIntake?.ReferenceArtifactId);
+        Assert.Empty(intake.AcceptedArtifacts);
+        Assert.Equal(1, downloader.DownloadCalls);
+    }
+
+    [Fact]
+    public async Task CancelStopsTemplateIntakeWithoutChangingActiveProfile()
+    {
+        FakePersistentIntakeStore intake = new();
+        FakeStyleProfileStore profiles = new();
+        StyleProfileLibraryItem published = new(StyleProfileId.New(), StyleProfileRevisionId.New(), "Опубликованный");
+        profiles.Library.Add(published);
+        TelegramUpdateHandler handler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions(),
+            new FakeDownloader(),
+            new FakeArtifactStore(),
+            intake,
+            new FakeResponder(),
+            styleProfileStore: profiles);
+        await handler.HandleAsync(
+            new TelegramCallbackQuery(123456789, 123456789, $"style-profile:select:{published.RevisionId.Value:N}"),
+            CancellationToken.None);
+        await handler.HandleAsync(new TelegramCallbackQuery(123456789, 123456789, "style-profile:add"), CancellationToken.None);
+
+        await handler.HandleAsync(
+            new TelegramUpdate(123456789, 123456789, "/cancel", null) { UpdateId = 14 },
+            CancellationToken.None);
+
+        Assert.Null(profiles.OpenIntake);
+        Assert.Equal(published.RevisionId, profiles.Active?.RevisionId);
+        Assert.Equal(0, intake.CancelCalls);
+    }
+
+    [Fact]
+    public async Task TemplateLibraryMarksActiveProfileAndCanDisableIt()
+    {
+        FakeStyleProfileStore profiles = new();
+        StyleProfileLibraryItem published = new(StyleProfileId.New(), StyleProfileRevisionId.New(), "Чистый стиль");
+        profiles.Library.Add(published);
+        FakeResponder responder = new();
+        TelegramUpdateHandler handler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions(),
+            new FakeDownloader(),
+            new FakeArtifactStore(),
+            new FakePersistentIntakeStore(),
+            responder,
+            styleProfileStore: profiles);
+        await handler.HandleAsync(
+            new TelegramCallbackQuery(123456789, 123456789, $"style-profile:select:{published.RevisionId.Value:N}"),
+            CancellationToken.None);
+
+        await handler.HandleAsync(
+            new TelegramUpdate(123456789, 123456789, "Шаблоны", null),
+            CancellationToken.None);
+
+        TelegramReply library = Assert.Single(responder.Replies);
+        TelegramInlineButton[] buttons = library.InlineKeyboard!.SelectMany(row => row).ToArray();
+        Assert.Contains(buttons, button => button.Text == "✓ Чистый стиль");
+        Assert.Contains(buttons, button => button.Text == "Без шаблона");
+
+        await handler.HandleAsync(
+            new TelegramCallbackQuery(123456789, 123456789, "style-profile:none"),
+            CancellationToken.None);
+
+        Assert.Null(profiles.Active);
+    }
+
+    [Fact]
+    public async Task StartShowsPersistentActionsIncludingTextDoneButton()
+    {
+        FakeResponder responder = new();
+        TelegramUpdateHandler handler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions(),
+            new FakeDownloader(),
+            new FakeArtifactStore(),
+            new FakePersistentIntakeStore(),
+            responder);
+
+        await handler.HandleAsync(
+            new TelegramUpdate(123456789, 123456789, "/start", null),
+            CancellationToken.None);
+
+        TelegramReply reply = Assert.Single(responder.Replies);
+        string[] actions = reply.ReplyKeyboard!.SelectMany(row => row).ToArray();
+        Assert.Contains("Шаблоны", actions);
+        Assert.Contains("/done", actions);
+        Assert.Contains("/cancel", actions);
+    }
+
+    [Fact]
+    public async Task UnauthorizedUserCannotDownloadPendingTemplateReference()
+    {
+        FakeDownloader downloader = new();
+        FakeStyleProfileStore profiles = new();
+        TelegramUpdateHandler handler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions(),
+            downloader,
+            new FakeArtifactStore(),
+            new FakePersistentIntakeStore(),
+            new FakeResponder(),
+            styleProfileStore: profiles);
+        await handler.HandleAsync(new TelegramCallbackQuery(123456789, 123456789, "style-profile:add"), CancellationToken.None);
+        await handler.HandleAsync(new TelegramUpdate(123456789, 123456789, "Эталон", null), CancellationToken.None);
+
+        await handler.HandleAsync(
+            new TelegramUpdate(
+                987654321,
+                987654321,
+                null,
+                new TelegramMediaInput("file", "unique", 100, "video/mp4", "reference.mp4")),
+            CancellationToken.None);
+
+        Assert.Equal(0, downloader.DownloadCalls);
+        Assert.Equal(StyleProfileIntakeStatus.AwaitingReferenceVideo, profiles.OpenIntake?.Status);
+    }
+
+    [Fact]
+    public async Task RestoredTemplateStepRoutesNextVideoAsReference()
+    {
+        StyleProfileIntakeSession restored = new(
+            Guid.NewGuid(),
+            123456789,
+            123456789,
+            StyleProfileIntakeStatus.AwaitingReferenceVideo,
+            "После перезапуска",
+            "ПОСЛЕ ПЕРЕЗАПУСКА",
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            DateTimeOffset.UtcNow,
+            DateTimeOffset.UtcNow);
+        FakeStyleProfileStore profiles = new(restored);
+        FakePersistentIntakeStore production = new();
+        TelegramUpdateHandler restartedHandler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions(),
+            new FakeDownloader(),
+            new FakeArtifactStore(),
+            production,
+            new FakeResponder(),
+            styleProfileStore: profiles);
+
+        await restartedHandler.HandleAsync(
+            new TelegramUpdate(
+                123456789,
+                123456789,
+                null,
+                new TelegramMediaInput("file", "unique", 100, "video/mp4", "reference.mp4")),
+            CancellationToken.None);
+
+        Assert.Equal(StyleProfileIntakeStatus.Analyzing, profiles.OpenIntake?.Status);
+        Assert.Empty(production.AcceptedArtifacts);
+    }
+
+    [Fact]
+    public async Task DoneStillCompletesProductionWhileTemplateIntakeIsOpen()
+    {
+        FakePersistentIntakeStore production = new();
+        FakeStyleProfileStore profiles = new();
+        TelegramUpdateHandler handler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions(),
+            new FakeDownloader(),
+            new FakeArtifactStore(),
+            production,
+            new FakeResponder(),
+            styleProfileStore: profiles);
+        await handler.HandleAsync(
+            new TelegramCallbackQuery(123456789, 123456789, "style-profile:add"),
+            CancellationToken.None);
+
+        await handler.HandleAsync(
+            new TelegramUpdate(123456789, 123456789, "/done", null) { UpdateId = 20 },
+            CancellationToken.None);
+
+        Assert.Equal(1, production.CompleteCalls);
+        Assert.Equal(StyleProfileIntakeStatus.AwaitingName, profiles.OpenIntake?.Status);
+    }
+
+    [Fact]
+    public async Task RepeatedAddTemplateCallbackReportsCurrentStep()
+    {
+        FakeStyleProfileStore profiles = new();
+        FakeResponder responder = new();
+        TelegramUpdateHandler handler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions(),
+            new FakeDownloader(),
+            new FakeArtifactStore(),
+            new FakePersistentIntakeStore(),
+            responder,
+            styleProfileStore: profiles);
+        await handler.HandleAsync(new TelegramCallbackQuery(123456789, 123456789, "style-profile:add"), CancellationToken.None);
+        await handler.HandleAsync(new TelegramUpdate(123456789, 123456789, "Текущий", null), CancellationToken.None);
+
+        await handler.HandleAsync(new TelegramCallbackQuery(123456789, 123456789, "style-profile:add"), CancellationToken.None);
+
+        Assert.Contains("эталонное видео", responder.Messages.Last(), StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task StartupRecoveryDeletesOnlyReturnedPathsInsideWorkspace()
     {
@@ -487,6 +768,95 @@ public sealed class TelegramUpdateHandlerTests
         }
     }
 
+    private sealed class FakeStyleProfileStore(StyleProfileIntakeSession? restored = null) : IStyleProfileStore
+    {
+        public StyleProfileIntakeSession? OpenIntake { get; private set; } = restored;
+        public ActiveStyleProfileSelection? Active { get; private set; }
+        public List<StyleProfileLibraryItem> Library { get; } = [];
+
+        public Task<IReadOnlyList<StoredStyleProfile>> ListProfilesAsync(long telegramUserId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<StoredStyleProfile>>([]);
+
+        public Task<IReadOnlyList<StyleProfileLibraryItem>> ListLibraryAsync(long telegramUserId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<StyleProfileLibraryItem>>(Library);
+
+        public Task<StartStyleProfileIntakeResult> StartIntakeAsync(Guid sessionId, long telegramUserId, long telegramChatId, CancellationToken cancellationToken)
+        {
+            if (OpenIntake is not null)
+                return Task.FromResult<StartStyleProfileIntakeResult>(new StartStyleProfileIntakeResult.Conflict(OpenIntake));
+            OpenIntake = CreateIntake(sessionId, telegramUserId, telegramChatId, StyleProfileIntakeStatus.AwaitingName);
+            return Task.FromResult<StartStyleProfileIntakeResult>(new StartStyleProfileIntakeResult.Started(OpenIntake));
+        }
+
+        public Task<StyleProfileIntakeUpdateResult> SetIntakeNameAsync(Guid sessionId, long telegramUserId, string name, CancellationToken cancellationToken)
+        {
+            if (OpenIntake is null || OpenIntake.SessionId != sessionId)
+                return Task.FromResult<StyleProfileIntakeUpdateResult>(new StyleProfileIntakeUpdateResult.NotFound());
+            OpenIntake = OpenIntake with
+            {
+                Status = StyleProfileIntakeStatus.AwaitingReferenceVideo,
+                Name = name,
+                NormalizedName = name.ToUpperInvariant()
+            };
+            return Task.FromResult<StyleProfileIntakeUpdateResult>(new StyleProfileIntakeUpdateResult.Updated(OpenIntake));
+        }
+
+        public Task<StyleProfileIntakeUpdateResult> AttachReferenceAsync(Guid sessionId, long telegramUserId, ArtifactId referenceArtifactId, CancellationToken cancellationToken)
+        {
+            if (OpenIntake is null || OpenIntake.Status != StyleProfileIntakeStatus.AwaitingReferenceVideo)
+                return Task.FromResult<StyleProfileIntakeUpdateResult>(new StyleProfileIntakeUpdateResult.Conflict(OpenIntake!));
+            OpenIntake = OpenIntake with { Status = StyleProfileIntakeStatus.Analyzing, ReferenceArtifactId = referenceArtifactId };
+            return Task.FromResult<StyleProfileIntakeUpdateResult>(new StyleProfileIntakeUpdateResult.Updated(OpenIntake));
+        }
+
+        public Task<PublishStyleProfileRevisionResult> PublishAsync(Guid sessionId, long telegramUserId, StyleProfile profile, ArtifactId analysisArtifactId, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<StyleProfileIntakeUpdateResult> FailIntakeAsync(Guid sessionId, long telegramUserId, string errorCode, string errorMessage, CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public Task<StyleProfileIntakeUpdateResult> CancelIntakeAsync(Guid sessionId, long telegramUserId, CancellationToken cancellationToken)
+        {
+            StyleProfileIntakeSession current = OpenIntake!;
+            OpenIntake = null;
+            return Task.FromResult<StyleProfileIntakeUpdateResult>(new StyleProfileIntakeUpdateResult.Updated(
+                current with { Status = StyleProfileIntakeStatus.Cancelled }));
+        }
+
+        public Task<StyleProfileIntakeSession?> GetOpenIntakeAsync(long telegramUserId, CancellationToken cancellationToken) =>
+            Task.FromResult(OpenIntake);
+
+        public Task<IReadOnlyList<StyleProfileIntakeSession>> ListRecoverableIntakesAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<StyleProfileIntakeSession>>(OpenIntake is null ? [] : [OpenIntake]);
+
+        public Task<StoredStyleProfileRevision?> GetRevisionAsync(long telegramUserId, StyleProfileRevisionId revisionId, CancellationToken cancellationToken) =>
+            Task.FromResult<StoredStyleProfileRevision?>(null);
+
+        public Task<ActiveStyleProfileSelection?> GetActiveAsync(long telegramUserId, CancellationToken cancellationToken) =>
+            Task.FromResult(Active);
+
+        public Task<SetActiveStyleProfileResult> SetActiveAsync(long telegramUserId, StyleProfileRevisionId? revisionId, CancellationToken cancellationToken)
+        {
+            if (revisionId is null)
+            {
+                Active = null;
+                return Task.FromResult<SetActiveStyleProfileResult>(new SetActiveStyleProfileResult.Applied(null));
+            }
+            StyleProfileLibraryItem? item = Library.SingleOrDefault(candidate => candidate.RevisionId == revisionId.Value);
+            if (item is null)
+                return Task.FromResult<SetActiveStyleProfileResult>(new SetActiveStyleProfileResult.RevisionNotFound());
+            Active = new ActiveStyleProfileSelection(telegramUserId, item.ProfileId, item.RevisionId, DateTimeOffset.UtcNow);
+            return Task.FromResult<SetActiveStyleProfileResult>(new SetActiveStyleProfileResult.Applied(Active));
+        }
+
+        private static StyleProfileIntakeSession CreateIntake(
+            Guid sessionId,
+            long userId,
+            long chatId,
+            StyleProfileIntakeStatus status) =>
+            new(sessionId, userId, chatId, status, null, null, null, null, null, null, null, null, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+    }
+
     private sealed class FakeVariantChangeStore : IVariantChangeStore
     {
         public RequestVariantChangeCommand? Command { get; private set; }
@@ -531,9 +901,16 @@ public sealed class TelegramUpdateHandlerTests
     private sealed class FakeResponder : ITelegramResponder
     {
         public List<string> Messages { get; } = [];
+        public List<TelegramReply> Replies { get; } = [];
 
         public Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken) =>
             Capture(text);
+
+        public Task SendAsync(long chatId, TelegramReply reply, CancellationToken cancellationToken)
+        {
+            Replies.Add(reply);
+            return Capture(reply.Text);
+        }
 
         private Task Capture(string text)
         {

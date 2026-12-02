@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using Telegram.Bot;
 using Telegram.Bot.Types;
+using Telegram.Bot.Types.ReplyMarkups;
 using VideoFactory.VideoProduction.Application.Delivery;
 using VideoFactory.VideoProduction.Application.Storage;
 using VideoFactory.VideoProduction.Application.Media;
@@ -147,6 +148,33 @@ public sealed class TelegramBotResponder : ITelegramResponder
     /// <inheritdoc />
     public Task SendTextAsync(long chatId, string text, CancellationToken cancellationToken) =>
         bot.SendMessage(chatId, text, cancellationToken: cancellationToken);
+
+    /// <inheritdoc />
+    public Task SendAsync(long chatId, TelegramReply reply, CancellationToken cancellationToken)
+    {
+        ReplyMarkup? markup = null;
+        if (reply.ReplyKeyboard is not null)
+        {
+            markup = new ReplyKeyboardMarkup(
+                reply.ReplyKeyboard.Select(row => row.Select(text => new KeyboardButton(text))))
+            {
+                ResizeKeyboard = true,
+                IsPersistent = true
+            };
+        }
+        else if (reply.InlineKeyboard is not null)
+        {
+            markup = new InlineKeyboardMarkup(
+                reply.InlineKeyboard.Select(row => row.Select(button =>
+                    InlineKeyboardButton.WithCallbackData(button.Text, button.CallbackData))));
+        }
+
+        return bot.SendMessage(
+            chatId,
+            reply.Text,
+            replyMarkup: markup,
+            cancellationToken: cancellationToken);
+    }
 }
 
 /// <summary>Доставляет проверенный MP4 через Telegram Bot API.</summary>

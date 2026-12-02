@@ -58,6 +58,39 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
     }
 
     /// <inheritdoc />
+    public async Task<IReadOnlyList<StyleProfileLibraryItem>> ListLibraryAsync(
+        long telegramUserId,
+        CancellationToken cancellationToken)
+    {
+        await using SqliteConnection connection = await OpenAsync(cancellationToken);
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT p.profile_id, r.revision_id, p.display_name
+            FROM style_profiles p
+            JOIN style_profile_revisions r ON r.profile_id = p.profile_id
+            WHERE p.telegram_user_id = $userId
+              AND r.revision_id = (
+                  SELECT latest.revision_id
+                  FROM style_profile_revisions latest
+                  WHERE latest.profile_id = p.profile_id
+                  ORDER BY latest.created_at DESC, latest.revision_id DESC
+                  LIMIT 1)
+            ORDER BY p.created_at, p.profile_id;
+            """;
+        command.Parameters.AddWithValue("$userId", telegramUserId);
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        List<StyleProfileLibraryItem> items = [];
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            items.Add(new StyleProfileLibraryItem(
+                new StyleProfileId(Guid.ParseExact(reader.GetString(0), "N")),
+                new StyleProfileRevisionId(Guid.ParseExact(reader.GetString(1), "N")),
+                reader.GetString(2)));
+        }
+        return items;
+    }
+
+    /// <inheritdoc />
     public async Task<StartStyleProfileIntakeResult> StartIntakeAsync(
         Guid sessionId,
         long telegramUserId,

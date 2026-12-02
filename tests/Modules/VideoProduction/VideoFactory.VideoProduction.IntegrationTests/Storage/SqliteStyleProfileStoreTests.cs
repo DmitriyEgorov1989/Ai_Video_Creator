@@ -40,6 +40,9 @@ public sealed class SqliteStyleProfileStoreTests
         StoredStyleProfile namedProfile = Assert.Single(await restartedStore.ListProfilesAsync(
             userId,
             CancellationToken.None));
+        StyleProfileLibraryItem libraryItem = Assert.Single(await restartedStore.ListLibraryAsync(
+            userId,
+            CancellationToken.None));
 
         Assert.NotNull(restored);
         Assert.Equal(profile.Id, namedProfile.Id);
@@ -52,6 +55,9 @@ public sealed class SqliteStyleProfileStoreTests
         Assert.Equal(analysisArtifactId, restored.AnalysisArtifactId);
         Assert.Equal(profile.Id, selection?.ProfileId);
         Assert.Equal(profile.RevisionId, selection?.RevisionId);
+        Assert.Equal(profile.Id, libraryItem.ProfileId);
+        Assert.Equal(profile.RevisionId, libraryItem.RevisionId);
+        Assert.Equal("Мой стиль", libraryItem.Name);
     }
 
     [Fact]

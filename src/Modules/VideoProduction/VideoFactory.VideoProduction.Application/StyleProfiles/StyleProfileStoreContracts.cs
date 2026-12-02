@@ -38,6 +38,15 @@ public sealed record StoredStyleProfile(
     string NormalizedName,
     DateTimeOffset CreatedAt);
 
+/// <summary>Описывает опубликованный профиль, доступный для выбора в пользовательской библиотеке.</summary>
+/// <param name="ProfileId">Идентификатор именованного профиля.</param>
+/// <param name="RevisionId">Идентификатор последней опубликованной неизменяемой ревизии.</param>
+/// <param name="Name">Каноническое отображаемое имя; не <see langword="null"/>.</param>
+public sealed record StyleProfileLibraryItem(
+    StyleProfileId ProfileId,
+    StyleProfileRevisionId RevisionId,
+    string Name);
+
 /// <summary>Описывает опубликованную неизменяемую ревизию профиля.</summary>
 /// <param name="Profile">Проверенный профиль; <see langword="null"/> недопустим.</param>
 /// <param name="ReferenceArtifactId">Идентификатор эталонного видео.</param>
@@ -203,6 +212,11 @@ public interface IStyleProfileStore
 {
     /// <summary>Возвращает именованные профили пользователя в порядке создания.</summary>
     Task<IReadOnlyList<StoredStyleProfile>> ListProfilesAsync(
+        long telegramUserId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Возвращает последние опубликованные ревизии профилей пользователя в порядке создания профилей.</summary>
+    Task<IReadOnlyList<StyleProfileLibraryItem>> ListLibraryAsync(
         long telegramUserId,
         CancellationToken cancellationToken);
 

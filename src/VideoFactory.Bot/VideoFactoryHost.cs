@@ -357,9 +357,10 @@ public static class VideoFactoryHost
                 services.GetRequiredService<CancelJobUseCase>(),
                  services.GetRequiredService<RepeatDeliveryUseCase>(),
                  services.GetRequiredService<IJobSignal>(),
-                 BuildWorkspaceRoot(services),
-                 services.GetRequiredService<RequestVariantChangeUseCase>(),
-                 services.GetRequiredService<IJobStateStore>()));
+                  BuildWorkspaceRoot(services),
+                  services.GetRequiredService<RequestVariantChangeUseCase>(),
+                  services.GetRequiredService<IJobStateStore>(),
+                  services.GetRequiredService<IStyleProfileStore>()));
          builder.Services.AddHostedService<TelegramPollingService>();
          builder.Services.AddHostedService<TelegramJobNotificationWorker>();
         builder.Services.AddSingleton<PreparationStageExecutor>(services =>
