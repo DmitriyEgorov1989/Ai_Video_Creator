@@ -1,0 +1,33 @@
+{
+  "schemaVersion": 1,
+  "id": "11111111111111111111111111111111",
+  "revisionId": "22222222222222222222222222222222",
+  "pacing": {
+    "durationSeconds": { "status": "Known", "value": 30, "confidenceFraction": 1 },
+    "shotCount": { "status": "Known", "value": 12, "confidenceFraction": 1 },
+    "cutsPerMinute": { "status": "Known", "value": 22, "confidenceFraction": 1 },
+    "medianShotDurationMilliseconds": { "status": "Known", "value": 1200, "confidenceFraction": 1 },
+    "shotDurationP25Milliseconds": { "status": "Known", "value": 800, "confidenceFraction": 1 },
+    "shotDurationP75Milliseconds": { "status": "Known", "value": 1700, "confidenceFraction": 1 },
+    "openingShotDurationMilliseconds": { "status": "Known", "value": 900, "confidenceFraction": 1 }
+  },
+  "speech": {
+    "speechRatioFraction": { "status": "Known", "value": 0.7, "confidenceFraction": 1 },
+    "medianPauseDurationMilliseconds": { "status": "Known", "value": 300, "confidenceFraction": 1 },
+    "wordsPerMinute": { "status": "Known", "value": 145, "confidenceFraction": 1 }
+  },
+  "visual": {
+    "motion": { "value": "Medium", "confidenceFraction": 1 },
+    "exposure": { "value": "Balanced", "confidenceFraction": 1 },
+    "palette": { "value": "Neutral", "confidenceFraction": 1 },
+    "hook": { "value": "Demonstration", "confidenceFraction": 1 }
+  },
+  "captions": { "layout": { "value": "LowerThird", "confidenceFraction": 1 } },
+  "transitions": { "dominantKind": { "value": "Cut", "confidenceFraction": 1 } },
+  "audio": {
+    "targetLoudnessLufs": { "status": "Known", "value": -16, "confidenceFraction": 1 },
+    "maximumTruePeakDbtp": { "status": "Known", "value": -1, "confidenceFraction": 1 }
+  },
+  "provenance": [{ "analyzerId": "ffmpeg", "analyzerVersion": "7.1", "referenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }],
+  "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+}

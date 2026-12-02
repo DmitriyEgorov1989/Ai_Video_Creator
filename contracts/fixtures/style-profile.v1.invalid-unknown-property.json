@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "11111111111111111111111111111111",
+  "revisionId": "22222222222222222222222222222222",
+  "pacing": {
+    "durationMilliseconds": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "shotCount": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "cutsPerMinute": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "medianShotDurationMilliseconds": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "shotDurationP25Milliseconds": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "shotDurationP75Milliseconds": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "openingShotDurationMilliseconds": { "status": "Unknown", "value": null, "confidenceFraction": 0 }
+  },
+  "speech": {
+    "speechRatioFraction": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "medianPauseDurationMilliseconds": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "wordsPerMinute": { "status": "Unknown", "value": null, "confidenceFraction": 0 }
+  },
+  "visual": {
+    "motion": { "value": "Unknown", "confidenceFraction": 0 },
+    "exposure": { "value": "Unknown", "confidenceFraction": 0 },
+    "palette": { "value": "Unknown", "confidenceFraction": 0 },
+    "hook": { "value": "Unknown", "confidenceFraction": 0 }
+  },
+  "captions": { "layout": { "value": "Unknown", "confidenceFraction": 0 } },
+  "transitions": { "dominantKind": { "value": "Unknown", "confidenceFraction": 0 } },
+  "audio": {
+    "targetLoudnessLufs": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "maximumTruePeakDbtp": { "status": "Unknown", "value": null, "confidenceFraction": 0 }
+  },
+  "provenance": [{ "analyzerId": "ffmpeg", "analyzerVersion": "7.1", "referenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }],
+  "fingerprint": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "fullTranscript": "must not be accepted"
+}

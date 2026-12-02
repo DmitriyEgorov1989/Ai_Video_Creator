@@ -1,0 +1,62 @@
+import assert from "node:assert/strict";
+import {readFile} from "node:fs/promises";
+import {createRequire} from "node:module";
+import path from "node:path";
+import test from "node:test";
+import {fileURLToPath} from "node:url";
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
+type Validate = ((value: unknown) => boolean) & {errors?: unknown};
+type AjvConstructor = new (options: {allErrors: boolean}) => {compile: (schema: unknown) => Validate};
+const Ajv2020 = createRequire(import.meta.url)("ajv/dist/2020.js").default as AjvConstructor;
+
+async function loadJson(fileName: string): Promise<unknown> {
+  return JSON.parse(await readFile(path.join(root, "contracts", fileName), "utf8"));
+}
+
+test("style profile V1 schema accepts the complete profile", async () => {
+  const schema = await loadJson("style-profile.v1.schema.json");
+  const fixture = await loadJson("fixtures/style-profile.v1.valid.json");
+  const validate = new Ajv2020({allErrors: true}).compile(schema);
+
+  assert.equal(validate(fixture), true, JSON.stringify(validate.errors));
+});
+
+test("style profile V1 schema rejects unknown fields, wrong units, and invalid ranges", async () => {
+  const schema = await loadJson("style-profile.v1.schema.json");
+  const validate = new Ajv2020({allErrors: true}).compile(schema);
+  const invalidFixtures = [
+    "fixtures/style-profile.v1.invalid-unknown-property.json",
+    "fixtures/style-profile.v1.invalid-units.json",
+    "fixtures/style-profile.v1.invalid-ranges.json",
+  ];
+
+  for (const fixtureName of invalidFixtures) {
+    assert.equal(validate(await loadJson(fixtureName)), false, fixtureName);
+  }
+});
+
+test("style profile V1 schema rejects empty identity and provenance", async () => {
+  const schema = await loadJson("style-profile.v1.schema.json");
+  const validFixture = await loadJson("fixtures/style-profile.v1.valid.json");
+  const validate = new Ajv2020({allErrors: true}).compile(schema);
+  const emptyIdentity = structuredClone(validFixture) as {id: string};
+  const emptyProvenance = structuredClone(validFixture) as {
+    provenance: Array<{analyzerId: string; analyzerVersion: string}>;
+  };
+  emptyIdentity.id = "0".repeat(32);
+  emptyProvenance.provenance[0].analyzerId = " ";
+  emptyProvenance.provenance[0].analyzerVersion = "\t";
+
+  assert.equal(validate(emptyIdentity), false);
+  assert.equal(validate(emptyProvenance), false);
+
+  emptyProvenance.provenance[0].analyzerId = "\u0085";
+  assert.equal(validate(emptyProvenance), false);
+
+  const oversizedMetric = structuredClone(validFixture) as {
+    pacing: {durationMilliseconds: {value: number}};
+  };
+  oversizedMetric.pacing.durationMilliseconds.value = 1e100;
+  assert.equal(validate(oversizedMetric), false);
+});

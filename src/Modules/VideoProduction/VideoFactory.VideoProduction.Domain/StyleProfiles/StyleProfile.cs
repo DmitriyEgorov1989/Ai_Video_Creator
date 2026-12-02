@@ -1,0 +1,175 @@
+using System.Collections.Immutable;
+using System.Text.Json.Serialization;
+
+namespace VideoFactory.VideoProduction.Domain.StyleProfiles;
+
+/// <summary>
+/// Описывает происхождение признаков профиля без исходного текста, кадров и путей файлов.
+/// </summary>
+public sealed record StyleProfileProvenance
+{
+    /// <summary>Получает стабильный идентификатор анализатора.</summary>
+    public string AnalyzerId { get; }
+
+    /// <summary>Получает версию анализатора, влияющую на fingerprint.</summary>
+    public string AnalyzerVersion { get; }
+
+    /// <summary>Получает SHA-256 исходного эталона в lowercase hex.</summary>
+    public string ReferenceSha256 { get; }
+
+    /// <summary>
+    /// Создаёт проверенное описание происхождения признаков.
+    /// </summary>
+    /// <param name="analyzerId">Непустой стабильный идентификатор анализатора; <see langword="null" /> недопустим.</param>
+    /// <param name="analyzerVersion">Непустая версия анализатора; <see langword="null" /> недопустим.</param>
+    /// <param name="referenceSha256">SHA-256 исходного эталона в lowercase hex; <see langword="null" /> недопустим.</param>
+    public StyleProfileProvenance(string analyzerId, string analyzerVersion, string referenceSha256)
+    {
+        if (!IsSafeToken(analyzerId)) throw new ArgumentException("Analyzer ID is invalid.", nameof(analyzerId));
+        if (!IsSafeToken(analyzerVersion)) throw new ArgumentException("Analyzer version is invalid.", nameof(analyzerVersion));
+        ArgumentNullException.ThrowIfNull(referenceSha256);
+        if (referenceSha256.Length != 64 || referenceSha256.Any(character => character is not (>= '0' and <= '9') and not (>= 'a' and <= 'f')))
+            throw new ArgumentException("Reference SHA-256 must be 64 lowercase hexadecimal characters.", nameof(referenceSha256));
+
+        AnalyzerId = analyzerId;
+        AnalyzerVersion = analyzerVersion;
+        ReferenceSha256 = referenceSha256;
+    }
+
+    private static bool IsSafeToken(string? value) =>
+        value is { Length: > 0 and <= 128 }
+        && IsAsciiLetterOrDigit(value[0])
+        && value.All(character => IsAsciiLetterOrDigit(character) || character is '.' or '_' or '+' or '-');
+
+    private static bool IsAsciiLetterOrDigit(char value) =>
+        value is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9');
+}
+
+/// <summary>
+/// Представляет неизменяемую ревизию проверенного пользовательского профиля монтажа V1.
+/// </summary>
+public sealed record StyleProfile
+{
+    /// <summary>Текущая версия JSON-контракта профиля.</summary>
+    public const int CurrentSchemaVersion = 1;
+
+    /// <summary>Получает версию JSON-контракта.</summary>
+    public int SchemaVersion => CurrentSchemaVersion;
+
+    /// <summary>Получает идентификатор профиля.</summary>
+    public StyleProfileId Id { get; }
+
+    /// <summary>Получает идентификатор неизменяемой ревизии.</summary>
+    public StyleProfileRevisionId RevisionId { get; }
+
+    /// <summary>Получает секцию ритма.</summary>
+    public PacingStyleProfile Pacing { get; }
+
+    /// <summary>Получает секцию речи.</summary>
+    public SpeechStyleProfile Speech { get; }
+
+    /// <summary>Получает визуальную секцию.</summary>
+    public VisualStyleProfile Visual { get; }
+
+    /// <summary>Получает секцию субтитров.</summary>
+    public CaptionStyleProfile Captions { get; }
+
+    /// <summary>Получает секцию переходов.</summary>
+    public TransitionStyleProfile Transitions { get; }
+
+    /// <summary>Получает секцию целевых аудиопараметров.</summary>
+    public AudioStyleProfile Audio { get; }
+
+    /// <summary>Получает непустой список источников измерений без пользовательского содержимого.</summary>
+    public ImmutableArray<StyleProfileProvenance> Provenance { get; }
+
+    /// <summary>Получает детерминированный SHA-256 значений профиля и версий анализаторов в lowercase hex.</summary>
+    public string Fingerprint { get; }
+
+    /// <summary>
+    /// Создаёт проверенную неизменяемую ревизию профиля V1.
+    /// </summary>
+    /// <param name="id">Идентификатор профиля.</param>
+    /// <param name="revisionId">Идентификатор ревизии.</param>
+    /// <param name="pacing">Секция ритма; <see langword="null" /> недопустим.</param>
+    /// <param name="speech">Секция речи; <see langword="null" /> недопустим.</param>
+    /// <param name="visual">Визуальная секция; <see langword="null" /> недопустим.</param>
+    /// <param name="captions">Секция субтитров; <see langword="null" /> недопустим.</param>
+    /// <param name="transitions">Секция переходов; <see langword="null" /> недопустим.</param>
+    /// <param name="audio">Секция целевых аудиопараметров; <see langword="null" /> недопустим.</param>
+    /// <param name="provenance">Непустая последовательность источников измерений; элементы не могут быть <see langword="null" />.</param>
+    public StyleProfile(
+        StyleProfileId id,
+        StyleProfileRevisionId revisionId,
+        PacingStyleProfile pacing,
+        SpeechStyleProfile speech,
+        VisualStyleProfile visual,
+        CaptionStyleProfile captions,
+        TransitionStyleProfile transitions,
+        AudioStyleProfile audio,
+        IEnumerable<StyleProfileProvenance> provenance)
+    {
+        if (id.IsEmpty) throw new ArgumentException("Style profile ID cannot be empty.", nameof(id));
+        if (revisionId.IsEmpty) throw new ArgumentException("Style profile revision ID cannot be empty.", nameof(revisionId));
+        ArgumentNullException.ThrowIfNull(pacing);
+        ArgumentNullException.ThrowIfNull(speech);
+        ArgumentNullException.ThrowIfNull(visual);
+        ArgumentNullException.ThrowIfNull(captions);
+        ArgumentNullException.ThrowIfNull(transitions);
+        ArgumentNullException.ThrowIfNull(audio);
+        ArgumentNullException.ThrowIfNull(provenance);
+
+        ImmutableArray<StyleProfileProvenance> provenanceItems = provenance.ToImmutableArray();
+        if (provenanceItems.IsDefaultOrEmpty)
+            throw new ArgumentException("At least one provenance entry is required.", nameof(provenance));
+        if (provenanceItems.Any(item => item is null))
+            throw new ArgumentException("Provenance entries cannot be null.", nameof(provenance));
+
+        Id = id;
+        RevisionId = revisionId;
+        Pacing = pacing;
+        Speech = speech;
+        Visual = visual;
+        Captions = captions;
+        Transitions = transitions;
+        Audio = audio;
+        Provenance = provenanceItems;
+        Fingerprint = StyleProfileFingerprint.Compute(this);
+    }
+
+    /// <summary>
+    /// Восстанавливает профиль из JSON-контракта и проверяет его версию и fingerprint.
+    /// </summary>
+    /// <param name="schemaVersion">Версия контракта; поддерживается только значение <c>1</c>.</param>
+    /// <param name="id">Идентификатор профиля.</param>
+    /// <param name="revisionId">Идентификатор ревизии.</param>
+    /// <param name="pacing">Секция ритма; <see langword="null" /> недопустим.</param>
+    /// <param name="speech">Секция речи; <see langword="null" /> недопустим.</param>
+    /// <param name="visual">Визуальная секция; <see langword="null" /> недопустим.</param>
+    /// <param name="captions">Секция субтитров; <see langword="null" /> недопустим.</param>
+    /// <param name="transitions">Секция переходов; <see langword="null" /> недопустим.</param>
+    /// <param name="audio">Секция аудиопараметров; <see langword="null" /> недопустим.</param>
+    /// <param name="provenance">Непустой список источников измерений без элементов <see langword="null" />.</param>
+    /// <param name="fingerprint">Ожидаемый SHA-256 значений профиля и версий анализаторов; <see langword="null" /> недопустим.</param>
+    [JsonConstructor]
+    public StyleProfile(
+        int schemaVersion,
+        StyleProfileId id,
+        StyleProfileRevisionId revisionId,
+        PacingStyleProfile pacing,
+        SpeechStyleProfile speech,
+        VisualStyleProfile visual,
+        CaptionStyleProfile captions,
+        TransitionStyleProfile transitions,
+        AudioStyleProfile audio,
+        ImmutableArray<StyleProfileProvenance> provenance,
+        string fingerprint)
+        : this(id, revisionId, pacing, speech, visual, captions, transitions, audio, provenance)
+    {
+        if (schemaVersion != CurrentSchemaVersion)
+            throw new ArgumentOutOfRangeException(nameof(schemaVersion));
+        ArgumentNullException.ThrowIfNull(fingerprint);
+        if (!string.Equals(Fingerprint, fingerprint, StringComparison.Ordinal))
+            throw new ArgumentException("Style profile fingerprint does not match its content.", nameof(fingerprint));
+    }
+}
