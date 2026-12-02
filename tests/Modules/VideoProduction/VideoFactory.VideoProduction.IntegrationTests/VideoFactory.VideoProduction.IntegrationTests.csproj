@@ -24,6 +24,7 @@
 
   <ItemGroup>
     <Content Include="Planning/Fixtures/**/*.json" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="../../../../scripts/style-reference-cv-worker.py" Link="style-reference-cv-worker.py" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>

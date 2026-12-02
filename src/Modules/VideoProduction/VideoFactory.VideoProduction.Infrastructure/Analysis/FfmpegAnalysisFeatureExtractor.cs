@@ -72,7 +72,7 @@ public sealed class FfmpegAnalysisFeatureExtractor : IAnalysisFeatureExtractor
             .ToDictionary(group => group.Key, group => group.Average(item => item.Value));
 
         decimal yavg = Get(values, "YAVG");
-        decimal ydiff = Get(values, "YDIFF");
+        decimal ydiff = Get(values, "YDIF");
         decimal rms = Get(values, "RMS_LEVEL");
         decimal exposure = Math.Clamp(1m - Math.Abs(yavg - 128m) / 128m, 0m, 1m);
         decimal motion = Math.Clamp(ydiff / 64m, 0m, 1m);

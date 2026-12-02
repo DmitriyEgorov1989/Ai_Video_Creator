@@ -39,7 +39,7 @@ public sealed class FfmpegSceneBoundaryDetector : ISceneBoundaryDetector
         ProcessExecutionResult result = await processRunner.RunAsync(
             new ProcessStartRequest(
                 executablePath,
-                ["-v", "error", "-i", request.FilePath, "-vf", "select='gt(scene,0.35)',showinfo", "-f", "null", "-"],
+                ["-v", "info", "-i", request.FilePath, "-vf", "select='gt(scene,0.35)',showinfo", "-f", "null", "-"],
                 timeout,
                 maxOutputBytes),
             cancellationToken);
@@ -49,6 +49,12 @@ public sealed class FfmpegSceneBoundaryDetector : ISceneBoundaryDetector
             return SceneDetectionResult.Failed(
                 result.ErrorCode ?? "analysis.scene_detection_failed",
                 result.ErrorMessage ?? "FFmpeg scene detection failed.");
+        }
+        if (result.StandardErrorTruncated)
+        {
+            return SceneDetectionResult.Failed(
+                "analysis.scene_detection_output_truncated",
+                "FFmpeg scene detection output exceeded the configured limit.");
         }
 
         List<long> cuts = Timestamp.Matches(result.StandardError)
