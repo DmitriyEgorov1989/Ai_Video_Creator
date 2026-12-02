@@ -15,6 +15,7 @@ using VideoFactory.VideoProduction.Application.Planning;
 using VideoFactory.VideoProduction.Application.Rendering;
 using VideoFactory.VideoProduction.Application.Stages;
 using VideoFactory.VideoProduction.Application.Storage;
+using VideoFactory.VideoProduction.Application.StyleProfiles;
 using VideoFactory.VideoProduction.Infrastructure.Queue;
 using VideoFactory.VideoProduction.Infrastructure.Processes;
 using VideoFactory.VideoProduction.Infrastructure.Media;
@@ -257,6 +258,8 @@ public static class VideoFactoryHost
              new SqliteRepeatDeliveryRequestStore(BuildConnectionString(services)));
         builder.Services.AddSingleton<IEditPlanRevisionStore>(services =>
             new SqliteEditPlanRevisionStore(BuildConnectionString(services)));
+        builder.Services.AddSingleton<IStyleProfileStore>(services =>
+            new SqliteStyleProfileStore(BuildConnectionString(services)));
          builder.Services.AddSingleton<IPlanningAttemptStore>(services =>
              new SqlitePlanningAttemptStore(BuildConnectionString(services)));
          builder.Services.AddSingleton<ICritiqueAttemptStore>(services =>

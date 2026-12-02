@@ -6,6 +6,50 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Storage;
 public sealed class SqliteMigrationTests
 {
     [Fact]
+    public async Task VersionEighteenPreservesExistingDataAndCanRunAgain()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"style-profile-upgrade-{Guid.NewGuid():N}.db");
+        string cs = $"Data Source={path};Pooling=False";
+        try
+        {
+            await using SqliteConnection connection = new(cs);
+            await connection.OpenAsync();
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+                INSERT INTO schema_migrations
+                SELECT value, '2000' FROM json_each('[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17]');
+                CREATE TABLE jobs (job_id TEXT PRIMARY KEY, comment TEXT NOT NULL);
+                CREATE TABLE artifacts (artifact_id TEXT PRIMARY KEY, relative_path TEXT NOT NULL);
+                CREATE TABLE telegram_intake_sessions (session_id TEXT PRIMARY KEY, status INTEGER NOT NULL);
+                INSERT INTO jobs VALUES ('existing-job', 'keep');
+                INSERT INTO artifacts VALUES ('existing-artifact', 'existing.bin');
+                INSERT INTO telegram_intake_sessions VALUES ('existing-intake', 0);
+                """;
+            await command.ExecuteNonQueryAsync();
+
+            SqliteMigrationRunner runner = new(cs);
+            await runner.InitializeAsync(CancellationToken.None);
+            await runner.InitializeAsync(CancellationToken.None);
+
+            command.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
+            Assert.Equal(18L, (long)(await command.ExecuteScalarAsync())!);
+            command.CommandText = "SELECT comment FROM jobs WHERE job_id = 'existing-job';";
+            Assert.Equal("keep", await command.ExecuteScalarAsync());
+            command.CommandText = "SELECT relative_path FROM artifacts WHERE artifact_id = 'existing-artifact';";
+            Assert.Equal("existing.bin", await command.ExecuteScalarAsync());
+            command.CommandText = "SELECT status FROM telegram_intake_sessions WHERE session_id = 'existing-intake';";
+            Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
+            command.CommandText = "PRAGMA foreign_key_check;";
+            Assert.Null(await command.ExecuteScalarAsync());
+        }
+        finally
+        {
+            File.Delete(path); File.Delete(path + "-wal"); File.Delete(path + "-shm");
+        }
+    }
+
+    [Fact]
     public async Task VersionSeventeenBackfillsRepairAttemptForVersionTwoApprovals()
     {
         string path = Path.Combine(Path.GetTempPath(), $"planning-approval-upgrade-{Guid.NewGuid():N}.db");
@@ -277,11 +321,15 @@ public sealed class SqliteMigrationTests
                  Assert.Contains("telegram_intake_items", tables);
                  Assert.Contains("telegram_intake_completion_receipts", tables);
                  Assert.Contains("critique_attempts", tables);
+                  Assert.Contains("style_profiles", tables);
+                  Assert.Contains("style_profile_revisions", tables);
+                  Assert.Contains("user_style_profile_selections", tables);
+                  Assert.Contains("style_profile_intake_sessions", tables);
 
                 await using SqliteCommand journalCommand = connection.CreateCommand();
                 journalCommand.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
                 long migrationCount = (long)(await journalCommand.ExecuteScalarAsync())!;
-                 Assert.Equal(17, migrationCount);
+                 Assert.Equal(18, migrationCount);
 
                  await using SqliteCommand planningColumnsCommand = connection.CreateCommand();
                  planningColumnsCommand.CommandText = """

@@ -294,6 +294,14 @@ public sealed class SqliteMigrationRunner
                 cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
         }
 
+        if (!await IsAppliedAsync(connection, transaction, 18, cancellationToken))
+        {
+            await ExecuteAsync(connection, transaction, StyleProfileSchemaSql, cancellationToken);
+            await ExecuteAsync(connection, transaction,
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (18, $appliedAt);",
+                cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
         await transaction.CommitAsync(cancellationToken);
         await ExecuteAsync(connection, transaction: null, "PRAGMA foreign_keys = ON;", cancellationToken);
     }
@@ -775,5 +783,71 @@ public sealed class SqliteMigrationRunner
             ORDER BY created_at, variant_id
             LIMIT 1)
         WHERE active_variant_id IS NULL;
+        """;
+
+    private const string StyleProfileSchemaSql = """
+        CREATE TABLE style_profiles (
+            profile_id TEXT PRIMARY KEY,
+            telegram_user_id INTEGER NOT NULL,
+            display_name TEXT NOT NULL,
+            normalized_name TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            UNIQUE (telegram_user_id, normalized_name)
+        );
+
+        CREATE TABLE style_profile_revisions (
+            revision_id TEXT PRIMARY KEY,
+            profile_id TEXT NOT NULL,
+            schema_version INTEGER NOT NULL CHECK (schema_version = 1),
+            profile_json TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            reference_artifact_id TEXT NOT NULL,
+            analysis_artifact_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (profile_id) REFERENCES style_profiles (profile_id) ON DELETE CASCADE,
+            FOREIGN KEY (reference_artifact_id) REFERENCES artifacts (artifact_id),
+            FOREIGN KEY (analysis_artifact_id) REFERENCES artifacts (artifact_id)
+        );
+
+        CREATE INDEX ix_style_profile_revisions_profile_created
+            ON style_profile_revisions (profile_id, created_at);
+
+        CREATE TRIGGER style_profile_revisions_no_update
+        BEFORE UPDATE ON style_profile_revisions
+        BEGIN
+            SELECT RAISE(ABORT, 'Published style profile revisions are immutable.');
+        END;
+
+        CREATE TABLE user_style_profile_selections (
+            telegram_user_id INTEGER PRIMARY KEY,
+            revision_id TEXT NOT NULL,
+            selected_at TEXT NOT NULL,
+            FOREIGN KEY (revision_id) REFERENCES style_profile_revisions (revision_id)
+        );
+
+        CREATE TABLE style_profile_intake_sessions (
+            session_id TEXT PRIMARY KEY,
+            telegram_user_id INTEGER NOT NULL,
+            telegram_chat_id INTEGER NOT NULL,
+            status INTEGER NOT NULL CHECK (status IN (0, 1, 2, 3, 4, 5)),
+            display_name TEXT NULL,
+            normalized_name TEXT NULL,
+            reference_artifact_id TEXT NULL,
+            analysis_artifact_id TEXT NULL,
+            completed_profile_id TEXT NULL,
+            completed_revision_id TEXT NULL,
+            error_code TEXT NULL,
+            error_message TEXT NULL,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (reference_artifact_id) REFERENCES artifacts (artifact_id),
+            FOREIGN KEY (analysis_artifact_id) REFERENCES artifacts (artifact_id),
+            FOREIGN KEY (completed_profile_id) REFERENCES style_profiles (profile_id),
+            FOREIGN KEY (completed_revision_id) REFERENCES style_profile_revisions (revision_id)
+        );
+
+        CREATE UNIQUE INDEX ux_style_profile_intake_one_open_user
+            ON style_profile_intake_sessions (telegram_user_id)
+            WHERE status IN (0, 1, 2);
         """;
 }
