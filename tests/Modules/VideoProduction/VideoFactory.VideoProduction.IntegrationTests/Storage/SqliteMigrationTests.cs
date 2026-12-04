@@ -33,7 +33,7 @@ public sealed class SqliteMigrationTests
             await runner.InitializeAsync(CancellationToken.None);
 
             command.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
-            Assert.Equal(20L, (long)(await command.ExecuteScalarAsync())!);
+            Assert.Equal(21L, (long)(await command.ExecuteScalarAsync())!);
             command.CommandText = "SELECT comment FROM jobs WHERE job_id = 'existing-job';";
             Assert.Equal("keep", await command.ExecuteScalarAsync());
             command.CommandText = "SELECT relative_path FROM artifacts WHERE artifact_id = 'existing-artifact';";
@@ -42,6 +42,39 @@ public sealed class SqliteMigrationTests
             Assert.Equal(0L, (long)(await command.ExecuteScalarAsync())!);
             command.CommandText = "PRAGMA foreign_key_check;";
             Assert.Null(await command.ExecuteScalarAsync());
+        }
+        finally
+        {
+            File.Delete(path); File.Delete(path + "-wal"); File.Delete(path + "-shm");
+        }
+    }
+
+    [Fact]
+    public async Task VersionTwentyJobGetsNullableStyleProfileColumns()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"job-style-profile-upgrade-{Guid.NewGuid():N}.db");
+        string cs = $"Data Source={path};Pooling=False";
+        try
+        {
+            await using SqliteConnection connection = new(cs);
+            await connection.OpenAsync();
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+                INSERT INTO schema_migrations
+                SELECT value, '2000' FROM json_each('[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20]');
+                CREATE TABLE jobs (job_id TEXT PRIMARY KEY, comment TEXT NOT NULL);
+                INSERT INTO jobs VALUES ('existing-job', 'keep');
+                """;
+            await command.ExecuteNonQueryAsync();
+
+            await new SqliteMigrationRunner(cs).InitializeAsync(CancellationToken.None);
+
+            command.CommandText = "SELECT style_profile_revision_id, style_profile_fingerprint FROM jobs WHERE job_id = 'existing-job';";
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync();
+            Assert.True(await reader.ReadAsync());
+            Assert.True(reader.IsDBNull(0));
+            Assert.True(reader.IsDBNull(1));
         }
         finally
         {
@@ -331,7 +364,14 @@ public sealed class SqliteMigrationTests
                 await using SqliteCommand journalCommand = connection.CreateCommand();
                 journalCommand.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
                 long migrationCount = (long)(await journalCommand.ExecuteScalarAsync())!;
-                 Assert.Equal(20, migrationCount);
+                 Assert.Equal(21, migrationCount);
+
+                 await using SqliteCommand jobStyleColumnsCommand = connection.CreateCommand();
+                 jobStyleColumnsCommand.CommandText = """
+                     SELECT COUNT(*) FROM pragma_table_info('jobs')
+                     WHERE name IN ('style_profile_revision_id', 'style_profile_fingerprint');
+                     """;
+                 Assert.Equal(2L, (long)(await jobStyleColumnsCommand.ExecuteScalarAsync())!);
 
                  await using SqliteCommand planningColumnsCommand = connection.CreateCommand();
                  planningColumnsCommand.CommandText = """

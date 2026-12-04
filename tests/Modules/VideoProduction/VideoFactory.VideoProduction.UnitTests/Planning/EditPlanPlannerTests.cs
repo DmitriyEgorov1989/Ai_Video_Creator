@@ -8,6 +8,7 @@ using VideoFactory.VideoProduction.Domain.Editing;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
 using VideoFactory.VideoProduction.Domain.Media;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Templates;
 using VideoFactory.VideoProduction.Domain.Timeline;
 using VideoFactory.VideoProduction.UnitTests.Fixtures;
@@ -589,6 +590,26 @@ public sealed class EditPlanPlannerTests
     }
 
     [Fact]
+    public async Task StyleProfileSnapshotIsPassedToEditingContext()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        StyleProfile profile = CreateStyleProfile();
+        FixedSmartCutSkill skill = new(fixture.Analysis);
+        fixture.Request = fixture.Request with { StyleProfile = profile };
+        fixture.Planner = new EditPlanPlanner(
+            fixture.Provider,
+            fixture.CostPolicy,
+            fixture.Store,
+            fixture.Attempts,
+            editingSkillEngine: new EditingSkillEngine([skill]));
+
+        await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None);
+
+        Assert.Equal(profile.RevisionId, skill.LastContext?.StyleProfile?.RevisionId);
+        Assert.Equal(profile.Fingerprint, skill.LastContext?.StyleProfile?.Fingerprint);
+    }
+
+    [Fact]
     public async Task PreviousPaidAttemptCountsAgainstRetryBudget()
     {
         PlanningFixture fixture = PlanningFixture.Create();
@@ -805,21 +826,49 @@ public sealed class EditPlanPlannerTests
         public string Version => "test";
         public ImmutableArray<string> Prerequisites => [];
 
-        public EditingDecision Evaluate(EditingContext context) => new SmartCutDecision(
-            Id,
-            Version,
-            EditingDecisionStatus.Applied,
-            [],
-            analysis.AllowedSegments.Select(segment => new SmartCutEdit(
-                segment.Id,
-                segment.Mapping with
-                {
-                    Master = new MasterRange(
-                        segment.Mapping.Master.StartMicroseconds,
-                        segment.Mapping.Master.StartMicroseconds + 1_000_000)
-                },
-                "test-boundary")).ToImmutableArray());
+        public EditingContext? LastContext { get; private set; }
+
+        public EditingDecision Evaluate(EditingContext context)
+        {
+            LastContext = context;
+            return new SmartCutDecision(
+                Id,
+                Version,
+                EditingDecisionStatus.Applied,
+                [],
+                analysis.AllowedSegments.Select(segment => new SmartCutEdit(
+                    segment.Id,
+                    segment.Mapping with
+                    {
+                        Master = new MasterRange(
+                            segment.Mapping.Master.StartMicroseconds,
+                            segment.Mapping.Master.StartMicroseconds + 1_000_000)
+                    },
+                    "test-boundary")).ToImmutableArray());
+        }
     }
+
+    private static StyleProfile CreateStyleProfile() => new(
+        StyleProfileId.New(),
+        StyleProfileRevisionId.New(),
+        new PacingStyleProfile(
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown()),
+        new SpeechStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown(), StyleMetric.Unknown()),
+        new VisualStyleProfile(
+            new StyleCategory<MotionLevel>(MotionLevel.Unknown, 0m),
+            new StyleCategory<ExposureStyle>(ExposureStyle.Unknown, 0m),
+            new StyleCategory<PaletteStyle>(PaletteStyle.Unknown, 0m),
+            new StyleCategory<VisualHookKind>(VisualHookKind.Unknown, 0m)),
+        new CaptionStyleProfile(new StyleCategory<CaptionLayout>(CaptionLayout.Unknown, 0m)),
+        new TransitionStyleProfile(new StyleCategory<TransitionKind>(TransitionKind.Unknown, 0m)),
+        new AudioStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown()),
+        [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))]);
 
     private sealed class TestCostPolicy(decimal limit) : IPlanningCostPolicy
     {

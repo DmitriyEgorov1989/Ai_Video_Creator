@@ -319,6 +319,20 @@ public sealed class SqliteMigrationRunner
                 cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
         }
 
+        if (!await IsAppliedAsync(connection, transaction, 21, cancellationToken))
+        {
+            if (await TableExistsAsync(connection, transaction, "jobs", cancellationToken))
+            {
+                await EnsureColumnAsync(
+                    connection, transaction, "jobs", "style_profile_revision_id", "TEXT NULL", cancellationToken);
+                await EnsureColumnAsync(
+                    connection, transaction, "jobs", "style_profile_fingerprint", "TEXT NULL", cancellationToken);
+            }
+            await ExecuteAsync(connection, transaction,
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (21, $appliedAt);",
+                cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
         await transaction.CommitAsync(cancellationToken);
         await ExecuteAsync(connection, transaction: null, "PRAGMA foreign_keys = ON;", cancellationToken);
     }

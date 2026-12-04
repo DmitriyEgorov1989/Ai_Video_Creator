@@ -4,6 +4,7 @@ using VideoFactory.VideoProduction.Domain.Editing;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
 using VideoFactory.VideoProduction.Domain.Media;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Templates;
 using VideoFactory.VideoProduction.Domain.Timeline;
 using VideoFactory.VideoProduction.Domain.Validation;
@@ -17,6 +18,7 @@ namespace VideoFactory.VideoProduction.Application.Planning;
 /// Запрос построения одного монтажного плана.
 /// </summary>
 /// <param name="MultiSourceAnalysis">Analysis V3 или <see langword="null"/> для legacy V1/V2.</param>
+/// <param name="StyleProfile">Зафиксированный при создании Job профиль или <see langword="null"/>, если профиль не был выбран.</param>
 public sealed record PlanningRequest(
     JobId JobId,
     VariantId VariantId,
@@ -27,7 +29,8 @@ public sealed record PlanningRequest(
     IReadOnlyDictionary<TemplateId, TemplateDefinition> Templates,
     long? TelegramUserId = null,
     decimal JobLimitUsd = 0m,
-    MultiSourceAnalysisResult? MultiSourceAnalysis = null);
+    MultiSourceAnalysisResult? MultiSourceAnalysis = null,
+    StyleProfile? StyleProfile = null);
 
 /// <summary>
 /// Данные, передаваемые provider-адаптеру. Provider не получает пути и произвольные assets.

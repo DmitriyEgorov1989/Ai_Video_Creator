@@ -1,8 +1,11 @@
 using VideoFactory.VideoProduction.Application.Storage;
 using VideoFactory.VideoProduction.Application.Jobs.CreateJob;
+using VideoFactory.VideoProduction.Application.StyleProfiles;
 using VideoFactory.VideoProduction.Application.TelegramIntake;
+using Microsoft.Data.Sqlite;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Infrastructure.Storage;
 
 namespace VideoFactory.VideoProduction.IntegrationTests.Storage;
@@ -171,6 +174,90 @@ public sealed class SqliteTelegramIntakeStoreTests
             await new SqliteJobStateStore(database.ConnectionString)
                 .GetAsync(created.JobId, CancellationToken.None));
         Assert.Equal([firstArtifact, secondArtifact], restored.Request.SourceAssetIds.ToArray());
+        Assert.Null(restored.StyleProfileRevisionId);
+        Assert.Null(restored.StyleProfileFingerprint);
+        Assert.Null(restored.StyleProfile);
+    }
+
+    [Fact]
+    public async Task DonePinsActiveStyleProfileRevisionAfterSelectionChangesAndRestart()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        const long userId = 123;
+        SqliteStyleProfileStore styleStore = new(database.ConnectionString);
+        StyleProfile firstProfile = await PublishProfileAsync(database, styleStore, userId, "First");
+        SqliteTelegramIntakeStore intakeStore = new(database.ConnectionString);
+        await intakeStore.SetInstructionAsync(userId, userId, "Собери обзор", CancellationToken.None);
+        IntakeReservationResult.Reserved reservation = Assert.IsType<IntakeReservationResult.Reserved>(
+            await intakeStore.ReserveAsync(
+                new IntakeReservation(userId, userId, 10, "source", 100, 1_000, "intake/source.tmp"),
+                CancellationToken.None));
+        ArtifactId sourceArtifact = await RegisterArtifactAsync(database, "source.bin");
+        await intakeStore.AcceptAsync(
+            new IntakeAcceptance(reservation.SessionId, 10, sourceArtifact, "source", 100, 10_000_000),
+            CancellationToken.None);
+
+        IntakeCompletionResult.Created created = Assert.IsType<IntakeCompletionResult.Created>(
+            await intakeStore.CompleteAsync(new IntakeCompletion(userId, userId, 30), CancellationToken.None));
+        await PublishProfileAsync(database, styleStore, userId, "Second");
+        IntakeCompletionResult.Existing repeated = Assert.IsType<IntakeCompletionResult.Existing>(
+            await intakeStore.CompleteAsync(new IntakeCompletion(userId, userId, 30), CancellationToken.None));
+        JobCreationRecord restored = Assert.IsType<JobCreationRecord>(
+            await new SqliteJobStateStore(database.ConnectionString)
+                .GetAsync(created.JobId, CancellationToken.None));
+
+        Assert.Equal(created.JobId, repeated.JobId);
+        Assert.Equal(firstProfile.RevisionId, restored.StyleProfileRevisionId);
+        Assert.Equal(firstProfile.Fingerprint, restored.StyleProfileFingerprint);
+        Assert.Equal(firstProfile.Id, restored.StyleProfile?.Id);
+        Assert.Equal(firstProfile.RevisionId, restored.StyleProfile?.RevisionId);
+        Assert.Equal(firstProfile.Fingerprint, restored.StyleProfile?.Fingerprint);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DoneRejectsMissingOrForeignActiveStyleProfileRevision(bool useForeignRevision)
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        const long userId = 123;
+        SqliteStyleProfileStore styleStore = new(database.ConnectionString);
+        await PublishProfileAsync(database, styleStore, userId, "Owned");
+        StyleProfileRevisionId invalidRevisionId = StyleProfileRevisionId.New();
+        if (useForeignRevision)
+        {
+            StyleProfile foreignProfile = await PublishProfileAsync(database, styleStore, 456, "Foreign");
+            invalidRevisionId = foreignProfile.RevisionId;
+        }
+        await using (SqliteConnection connection = new(database.ConnectionString))
+        {
+            await connection.OpenAsync();
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = """
+                PRAGMA foreign_keys = OFF;
+                UPDATE user_style_profile_selections
+                SET revision_id = $revisionId
+                WHERE telegram_user_id = $userId;
+                """;
+            command.Parameters.AddWithValue("$revisionId", invalidRevisionId.ToString());
+            command.Parameters.AddWithValue("$userId", userId);
+            await command.ExecuteNonQueryAsync();
+        }
+        SqliteTelegramIntakeStore intakeStore = new(database.ConnectionString);
+        await intakeStore.SetInstructionAsync(userId, userId, "Собери обзор", CancellationToken.None);
+        IntakeReservationResult.Reserved reservation = Assert.IsType<IntakeReservationResult.Reserved>(
+            await intakeStore.ReserveAsync(
+                new IntakeReservation(userId, userId, 10, "source", 100, 1_000, "intake/source.tmp"),
+                CancellationToken.None));
+        ArtifactId sourceArtifact = await RegisterArtifactAsync(database, "invalid-style-source.bin");
+        await intakeStore.AcceptAsync(
+            new IntakeAcceptance(reservation.SessionId, 10, sourceArtifact, "source", 100, 10_000_000),
+            CancellationToken.None);
+
+        IntakeCompletionResult.Rejected rejected = Assert.IsType<IntakeCompletionResult.Rejected>(
+            await intakeStore.CompleteAsync(new IntakeCompletion(userId, userId, 30), CancellationToken.None));
+
+        Assert.Equal("intake.style_profile_invalid", rejected.Code);
     }
 
     [Fact]
@@ -291,4 +378,65 @@ public sealed class SqliteTelegramIntakeStoreTests
         Assert.IsType<ArtifactRegistrationResult.Created>(result);
         return artifactId;
     }
+
+    private static async Task<StyleProfile> PublishProfileAsync(
+        TemporarySqliteDatabase database,
+        SqliteStyleProfileStore store,
+        long userId,
+        string name)
+    {
+        Guid sessionId = Guid.NewGuid();
+        ArtifactId referenceArtifact = await RegisterStyleArtifactAsync(database, "style-reference");
+        ArtifactId analysisArtifact = await RegisterStyleArtifactAsync(database, "style-analysis");
+        StyleProfile profile = CreateProfile();
+        await store.StartIntakeAsync(sessionId, userId, userId, CancellationToken.None);
+        await store.SetIntakeNameAsync(sessionId, userId, name, CancellationToken.None);
+        await store.AttachReferenceAsync(sessionId, userId, referenceArtifact, CancellationToken.None);
+        Assert.IsType<PublishStyleProfileRevisionResult.Created>(await store.PublishAsync(
+            sessionId, userId, profile, analysisArtifact, CancellationToken.None));
+        return profile;
+    }
+
+    private static async Task<ArtifactId> RegisterStyleArtifactAsync(
+        TemporarySqliteDatabase database,
+        string type)
+    {
+        ArtifactId artifactId = ArtifactId.New();
+        ArtifactRegistrationResult result = await new SqliteArtifactStore(database.ConnectionString)
+            .RegisterAsync(
+                new ArtifactRecord(
+                    artifactId,
+                    type,
+                    $"style-profiles/{artifactId}",
+                    new string('a', 64),
+                    1,
+                    null,
+                    null,
+                    "test"),
+                CancellationToken.None);
+        Assert.IsType<ArtifactRegistrationResult.Created>(result);
+        return artifactId;
+    }
+
+    private static StyleProfile CreateProfile() => new(
+        StyleProfileId.New(),
+        StyleProfileRevisionId.New(),
+        new PacingStyleProfile(
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown()),
+        new SpeechStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown(), StyleMetric.Unknown()),
+        new VisualStyleProfile(
+            new StyleCategory<MotionLevel>(MotionLevel.Unknown, 0m),
+            new StyleCategory<ExposureStyle>(ExposureStyle.Unknown, 0m),
+            new StyleCategory<PaletteStyle>(PaletteStyle.Unknown, 0m),
+            new StyleCategory<VisualHookKind>(VisualHookKind.Unknown, 0m)),
+        new CaptionStyleProfile(new StyleCategory<CaptionLayout>(CaptionLayout.Unknown, 0m)),
+        new TransitionStyleProfile(new StyleCategory<TransitionKind>(TransitionKind.Unknown, 0m)),
+        new AudioStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown()),
+        [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))]);
 }

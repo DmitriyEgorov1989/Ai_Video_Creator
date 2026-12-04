@@ -1,5 +1,6 @@
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 
 namespace VideoFactory.VideoProduction.Application.Jobs.CreateJob;
 
@@ -20,4 +21,13 @@ public sealed record JobCreationRecord(
 {
     /// <summary>Идентификатор владельца Job в Telegram или <see langword="null"/>.</summary>
     public long? TelegramUserId { get; init; }
+
+    /// <summary>Зафиксированный идентификатор ревизии профиля или <see langword="null"/>, если профиль не был выбран.</summary>
+    public StyleProfileRevisionId? StyleProfileRevisionId { get; init; }
+
+    /// <summary>Зафиксированный fingerprint профиля или <see langword="null"/>, если профиль не был выбран.</summary>
+    public string? StyleProfileFingerprint { get; init; }
+
+    /// <summary>Неизменяемый snapshot профиля или <see langword="null"/>, если профиль не был выбран.</summary>
+    public StyleProfile? StyleProfile { get; init; }
 }

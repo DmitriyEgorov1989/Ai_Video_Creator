@@ -136,7 +136,8 @@ public sealed class PlanningStageExecutor : IJobStageExecutor
                     CreateTemplates(),
                     job.TelegramUserId,
                     jobLimitUsd,
-                    multiSourceAnalysis),
+                    multiSourceAnalysis,
+                    job.StyleProfile),
                 cancellationToken);
 
             return result switch

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using VideoFactory.VideoProduction.Domain.Analysis;
 using VideoFactory.VideoProduction.Domain.Jobs;
 using VideoFactory.VideoProduction.Domain.Identifiers;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Timeline;
 
 namespace VideoFactory.VideoProduction.Application.Editing;
@@ -15,6 +16,7 @@ namespace VideoFactory.VideoProduction.Application.Editing;
 /// <param name="KnownAssetIds">Известные идентификаторы assets или <see langword="null" />, если список недоступен.</param>
 /// <param name="Style">Разрешённые параметры Reels style или <see langword="null" /> для defaults.</param>
 /// <param name="MultiSourceAnalysis">Analysis V3 или <see langword="null"/> для legacy V1/V2.</param>
+/// <param name="StyleProfile">Зафиксированный пользовательский профиль или <see langword="null"/>, если профиль не был выбран.</param>
 public sealed record EditingContext(
     AnalysisResult? Analysis,
     ProductionSettings Settings,
@@ -23,7 +25,8 @@ public sealed record EditingContext(
     string? MusicAssetId = null,
     IReadOnlySet<string>? KnownAssetIds = null,
     ReelsStyleConfiguration? Style = null,
-    MultiSourceAnalysisResult? MultiSourceAnalysis = null)
+    MultiSourceAnalysisResult? MultiSourceAnalysis = null,
+    StyleProfile? StyleProfile = null)
 {
     /// <summary>Получает разрешённые сегменты текущего Analysis-контракта.</summary>
     public ImmutableArray<AllowedSegment> AllowedSegments =>

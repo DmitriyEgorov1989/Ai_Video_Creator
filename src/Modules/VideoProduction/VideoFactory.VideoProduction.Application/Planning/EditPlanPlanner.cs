@@ -114,7 +114,8 @@ public sealed class EditPlanPlanner
                 request.Comment,
                 KnownAssetIds: request.Assets.Keys.Select(id => id.ToString()).ToHashSet(StringComparer.Ordinal),
                 Style: style,
-                MultiSourceAnalysis: request.MultiSourceAnalysis),
+                MultiSourceAnalysis: request.MultiSourceAnalysis,
+                StyleProfile: request.StyleProfile),
             new EditingSkillConfiguration(
             [
                 new("multi-clip-director", true),

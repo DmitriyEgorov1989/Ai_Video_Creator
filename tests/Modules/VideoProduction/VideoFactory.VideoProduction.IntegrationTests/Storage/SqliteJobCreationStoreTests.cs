@@ -4,6 +4,7 @@ using VideoFactory.VideoProduction.Application.Jobs.State;
 using VideoFactory.VideoProduction.Application.Storage;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Infrastructure.Storage;
 
 namespace VideoFactory.VideoProduction.IntegrationTests.Storage;
@@ -175,6 +176,39 @@ public sealed class SqliteJobCreationStoreTests
 
         CreateJobResult.Rejected rejected = Assert.IsType<CreateJobResult.Rejected>(result);
         Assert.Equal(CreateJobErrorCode.SourceArtifactNotFound, rejected.Error.Code);
+    }
+
+    [Fact]
+    public async Task IncompleteStyleProfileReferenceIsRejectedBeforeJobIsStored()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        ArtifactId sourceId = ArtifactId.New();
+        await new SqliteArtifactStore(database.ConnectionString).RegisterAsync(
+            new ArtifactRecord(sourceId, "OriginalVideo", "intake/style-source.bin", "aaa", 3, "{}", null, "test"),
+            CancellationToken.None);
+        JobId jobId = JobId.New();
+        JobCreationRecord proposed = new(
+            jobId,
+            VariantId.New(),
+            new JobRequest(
+                sourceId,
+                "Собери обзор",
+                ProductionMode.Fast,
+                new ProductionSettings(null, captionsEnabled: true, musicEnabled: false)),
+            JobProgress.Create(ProductionMode.Fast),
+            null)
+        {
+            TelegramUserId = 123,
+            StyleProfileRevisionId = StyleProfileRevisionId.New()
+        };
+
+        JobCreationStoreResult.Rejected rejected = Assert.IsType<JobCreationStoreResult.Rejected>(
+            await new SqliteJobCreationStore(database.ConnectionString)
+                .CreateAsync(proposed, CancellationToken.None));
+
+        Assert.Equal(CreateJobErrorCode.InvalidStyleProfileRevision, rejected.Error.Code);
+        Assert.Null(await new SqliteJobStateStore(database.ConnectionString)
+            .GetAsync(jobId, CancellationToken.None));
     }
 
     [Fact]

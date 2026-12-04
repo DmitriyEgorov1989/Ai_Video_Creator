@@ -1,15 +1,23 @@
 using System.Collections.Immutable;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using VideoFactory.VideoProduction.Application.Jobs.CreateJob;
 using VideoFactory.VideoProduction.Application.TelegramIntake;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 
 namespace VideoFactory.VideoProduction.Infrastructure.Storage;
 
 /// <summary>Сохраняет Telegram intake sessions и reservations в SQLite.</summary>
 public sealed class SqliteTelegramIntakeStore : ITelegramIntakeStore
 {
+    private static readonly JsonSerializerOptions StyleProfileJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
     private const long MaximumSessionBytes = 524_288_000;
     private const long MaximumSessionDurationMicroseconds = 600_000_000;
     private const int MaximumItems = 5;
@@ -396,6 +404,13 @@ public sealed class SqliteTelegramIntakeStore : ITelegramIntakeStore
         if (session.Value.Duration is int duration && duration * 1_000_000L > totalDuration)
             return new IntakeCompletionResult.Rejected("intake.duration_unavailable", "Target duration exceeds source duration.");
 
+        (bool IsValid, StyleProfile? Profile) activeStyleProfile = await ReadActiveStyleProfileAsync(
+            connection, transaction, completion.UserId, cancellationToken);
+        if (!activeStyleProfile.IsValid)
+            return new IntakeCompletionResult.Rejected(
+                "intake.style_profile_invalid",
+                "The active style profile revision is invalid.");
+
         JobCreationRecord proposed = new(
             JobId.New(),
             VariantId.New(),
@@ -412,7 +427,10 @@ public sealed class SqliteTelegramIntakeStore : ITelegramIntakeStore
             JobProgress.Create(ProductionMode.Fast),
             null)
         {
-            TelegramUserId = completion.UserId
+            TelegramUserId = completion.UserId,
+            StyleProfileRevisionId = activeStyleProfile.Profile?.RevisionId,
+            StyleProfileFingerprint = activeStyleProfile.Profile?.Fingerprint,
+            StyleProfile = activeStyleProfile.Profile
         };
         JobCreationStoreResult created = await SqliteJobWriter.CreateAsync(
             connection, transaction, proposed, cancellationToken);
@@ -584,6 +602,51 @@ public sealed class SqliteTelegramIntakeStore : ITelegramIntakeStore
             ? await SqliteJobWriter.ReadByJobIdAsync(
                 connection, transaction, new JobId(Guid.Parse(jobId)), cancellationToken)
             : null;
+    }
+
+    private static async Task<(bool IsValid, StyleProfile? Profile)> ReadActiveStyleProfileAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        long userId,
+        CancellationToken cancellationToken)
+    {
+        await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT selections.revision_id, revisions.profile_id, revisions.profile_json,
+                   revisions.fingerprint, profiles.telegram_user_id
+            FROM user_style_profile_selections selections
+            LEFT JOIN style_profile_revisions revisions ON revisions.revision_id = selections.revision_id
+            LEFT JOIN style_profiles profiles ON profiles.profile_id = revisions.profile_id
+            WHERE selections.telegram_user_id = $userId;
+            """;
+        command.Parameters.AddWithValue("$userId", userId);
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken))
+            return (true, null);
+        if (reader.IsDBNull(1) || reader.IsDBNull(2) || reader.IsDBNull(3)
+            || reader.IsDBNull(4) || reader.GetInt64(4) != userId)
+            return (false, null);
+
+        try
+        {
+            StyleProfile? profile = JsonSerializer.Deserialize<StyleProfile>(
+                reader.GetString(2), StyleProfileJsonOptions);
+            return profile is not null
+                && profile.Id.ToString() == reader.GetString(1)
+                && profile.RevisionId.ToString() == reader.GetString(0)
+                && string.Equals(profile.Fingerprint, reader.GetString(3), StringComparison.Ordinal)
+                    ? (true, profile)
+                    : (false, null);
+        }
+        catch (JsonException)
+        {
+            return (false, null);
+        }
+        catch (ArgumentException)
+        {
+            return (false, null);
+        }
     }
 
     private static async Task<(Guid SessionId, string? Instruction, RequestedReelsStyle Style, int? Duration)?>

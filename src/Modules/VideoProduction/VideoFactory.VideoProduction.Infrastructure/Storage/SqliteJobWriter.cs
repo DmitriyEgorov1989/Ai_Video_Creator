@@ -1,18 +1,32 @@
 using Microsoft.Data.Sqlite;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using VideoFactory.VideoProduction.Application.Jobs.CreateJob;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 
 namespace VideoFactory.VideoProduction.Infrastructure.Storage;
 
 internal static class SqliteJobWriter
 {
+    private static readonly JsonSerializerOptions StyleProfileJsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
+    };
+
     public static async Task<JobCreationStoreResult> CreateAsync(
         SqliteConnection connection,
         SqliteTransaction transaction,
         JobCreationRecord record,
         CancellationToken cancellationToken)
     {
+        if (!await IsStyleProfileValidAsync(connection, transaction, record, cancellationToken))
+        {
+            return new JobCreationStoreResult.Rejected(
+                new CreateJobError(CreateJobErrorCode.InvalidStyleProfileRevision));
+        }
+
         foreach (ArtifactId sourceId in record.Request.SourceAssetIds)
         {
             if (!await ArtifactExistsAsync(connection, transaction, sourceId, cancellationToken))
@@ -46,6 +60,44 @@ internal static class SqliteJobWriter
         await InsertVariantAsync(connection, transaction, record, now, cancellationToken);
         await InsertSourcesAsync(connection, transaction, record, now, cancellationToken);
         return new JobCreationStoreResult.Created(record);
+    }
+
+    private static async Task<bool> IsStyleProfileValidAsync(
+        SqliteConnection connection,
+        SqliteTransaction transaction,
+        JobCreationRecord record,
+        CancellationToken cancellationToken)
+    {
+        if (record.StyleProfileRevisionId is null
+            && record.StyleProfileFingerprint is null
+            && record.StyleProfile is null)
+            return true;
+        if (record.StyleProfileRevisionId is null
+            || record.StyleProfileFingerprint is null
+            || record.StyleProfile is null
+            || record.TelegramUserId is null
+            || record.StyleProfile.RevisionId != record.StyleProfileRevisionId
+            || !string.Equals(
+                record.StyleProfile.Fingerprint,
+                record.StyleProfileFingerprint,
+                StringComparison.Ordinal))
+            return false;
+
+        await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT revisions.profile_id, revisions.fingerprint
+            FROM style_profile_revisions revisions
+            INNER JOIN style_profiles profiles ON profiles.profile_id = revisions.profile_id
+            WHERE revisions.revision_id = $revisionId
+              AND profiles.telegram_user_id = $userId;
+            """;
+        command.Parameters.AddWithValue("$revisionId", record.StyleProfileRevisionId.Value.ToString());
+        command.Parameters.AddWithValue("$userId", record.TelegramUserId.Value);
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            && record.StyleProfile.Id.ToString() == reader.GetString(0)
+            && string.Equals(record.StyleProfileFingerprint, reader.GetString(1), StringComparison.Ordinal);
     }
 
     private static async Task<bool> ArtifactExistsAsync(
@@ -133,13 +185,15 @@ internal static class SqliteJobWriter
                 target_duration_seconds, captions_enabled, music_enabled,
                 status, stage, effective_mode, pending_confirmation,
                 current_approved_edit_plan_revision_id, active_variant_id, telegram_user_id,
-                edit_tempo, requested_style, created_at, updated_at)
+                edit_tempo, requested_style, style_profile_revision_id, style_profile_fingerprint,
+                created_at, updated_at)
             VALUES (
                 $jobId, $sourceArtifactId, $comment, $requestedMode,
                 $targetDurationSeconds, $captionsEnabled, $musicEnabled,
                 $status, $stage, $effectiveMode, $pendingConfirmation,
                 $currentApprovedRevisionId, $activeVariantId, $telegramUserId,
-                $editTempo, $requestedStyle, $createdAt, $updatedAt);
+                $editTempo, $requestedStyle, $styleProfileRevisionId, $styleProfileFingerprint,
+                $createdAt, $updatedAt);
             """;
         ProductionSettings settings = record.Request.Settings;
         JobProgress progress = record.Progress;
@@ -159,6 +213,8 @@ internal static class SqliteJobWriter
         command.Parameters.AddWithValue("$telegramUserId", record.TelegramUserId is long userId ? userId : (object)DBNull.Value);
         command.Parameters.AddWithValue("$editTempo", (int)settings.Tempo);
         command.Parameters.AddWithValue("$requestedStyle", (int)settings.RequestedStyle);
+        command.Parameters.AddWithValue("$styleProfileRevisionId", record.StyleProfileRevisionId?.ToString() ?? (object)DBNull.Value);
+        command.Parameters.AddWithValue("$styleProfileFingerprint", record.StyleProfileFingerprint ?? (object)DBNull.Value);
         command.Parameters.AddWithValue("$createdAt", now.ToString("O"));
         command.Parameters.AddWithValue("$updatedAt", now.ToString("O"));
         await command.ExecuteNonQueryAsync(cancellationToken);
@@ -247,9 +303,16 @@ internal static class SqliteJobWriter
                    j.captions_enabled, j.music_enabled, j.status, j.stage,
                    j.effective_mode, j.pending_confirmation,
                    v.current_approved_edit_plan_revision_id, j.telegram_user_id,
-                   v.variant_id, j.edit_tempo, j.requested_style
+                   v.variant_id, j.edit_tempo, j.requested_style,
+                   j.style_profile_revision_id, j.style_profile_fingerprint,
+                   style_revisions.profile_json, style_revisions.fingerprint,
+                   style_profiles.telegram_user_id
             FROM jobs AS j
             INNER JOIN variants AS v ON v.variant_id = j.active_variant_id
+            LEFT JOIN style_profile_revisions AS style_revisions
+                ON style_revisions.revision_id = j.style_profile_revision_id
+            LEFT JOIN style_profiles AS style_profiles
+                ON style_profiles.profile_id = style_revisions.profile_id
             WHERE j.job_id = $jobId;
             """;
         command.Parameters.AddWithValue("$jobId", jobId.ToString());
@@ -278,6 +341,29 @@ internal static class SqliteJobWriter
             : new RevisionId(Guid.Parse(reader.GetString(10)));
         long? telegramUserId = reader.IsDBNull(11) ? null : reader.GetInt64(11);
         VariantId variantId = new(Guid.Parse(reader.GetString(12)));
+        StyleProfileRevisionId? styleProfileRevisionId = reader.IsDBNull(15)
+            ? null
+            : new StyleProfileRevisionId(Guid.Parse(reader.GetString(15)));
+        string? styleProfileFingerprint = reader.IsDBNull(16) ? null : reader.GetString(16);
+        StyleProfile? styleProfile = null;
+        if (styleProfileRevisionId is not null || styleProfileFingerprint is not null)
+        {
+            if (styleProfileRevisionId is null
+                || styleProfileFingerprint is null
+                || reader.IsDBNull(17)
+                || reader.IsDBNull(18)
+                || reader.IsDBNull(19)
+                || telegramUserId is null
+                || reader.GetInt64(19) != telegramUserId)
+                throw new InvalidOperationException("Stored Job style profile reference is invalid.");
+
+            styleProfile = JsonSerializer.Deserialize<StyleProfile>(reader.GetString(17), StyleProfileJsonOptions)
+                ?? throw new InvalidOperationException("Stored Job style profile JSON is null.");
+            if (styleProfile.RevisionId != styleProfileRevisionId
+                || !string.Equals(styleProfile.Fingerprint, styleProfileFingerprint, StringComparison.Ordinal)
+                || !string.Equals(reader.GetString(18), styleProfileFingerprint, StringComparison.Ordinal))
+                throw new InvalidOperationException("Stored Job style profile identity does not match its revision.");
+        }
         await reader.DisposeAsync();
 
         IReadOnlyList<ArtifactId> sources = await ReadSourcesAsync(
@@ -292,7 +378,10 @@ internal static class SqliteJobWriter
             progress,
             revisionId)
         {
-            TelegramUserId = telegramUserId
+            TelegramUserId = telegramUserId,
+            StyleProfileRevisionId = styleProfileRevisionId,
+            StyleProfileFingerprint = styleProfileFingerprint,
+            StyleProfile = styleProfile
         };
     }
 }

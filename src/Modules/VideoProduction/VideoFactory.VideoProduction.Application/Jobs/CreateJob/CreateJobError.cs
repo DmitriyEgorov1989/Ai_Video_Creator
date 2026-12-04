@@ -23,7 +23,12 @@ public enum CreateJobErrorCode
     /// <summary>
     /// Исходный артефакт не найден в persistence seam.
     /// </summary>
-    SourceArtifactNotFound
+    SourceArtifactNotFound,
+
+    /// <summary>
+    /// Ревизия пользовательского профиля отсутствует, не согласована со snapshot или принадлежит другому пользователю.
+    /// </summary>
+    InvalidStyleProfileRevision
 }
 
 /// <summary>
