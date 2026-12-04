@@ -263,6 +263,47 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
             return new PublishStyleProfileRevisionResult.Rejected(
                 "style_profile.analysis_not_found", "Analysis artifact was not found.");
 
+        StoredStyleProfileRevision? existingRevision = await GetRevisionAsync(
+            connection, transaction, telegramUserId, profile.RevisionId, cancellationToken);
+        if (existingRevision is not null
+            && existingRevision.Profile.Id == profile.Id
+            && string.Equals(existingRevision.Profile.Fingerprint, profile.Fingerprint, StringComparison.Ordinal)
+            && existingRevision.AnalysisArtifactId == analysisArtifactId)
+        {
+            DateTimeOffset selectedAt = DateTimeOffset.UtcNow;
+            await using SqliteCommand reuse = connection.CreateCommand();
+            reuse.Transaction = transaction;
+            reuse.CommandText = """
+                INSERT INTO user_style_profile_selections (telegram_user_id, revision_id, selected_at)
+                VALUES ($userId, $revisionId, $selectedAt)
+                ON CONFLICT (telegram_user_id) DO UPDATE SET
+                    revision_id = excluded.revision_id, selected_at = excluded.selected_at;
+                UPDATE style_profile_intake_sessions
+                SET status = $completedStatus, analysis_artifact_id = $analysisArtifactId,
+                    completed_profile_id = $profileId, completed_revision_id = $revisionId,
+                    updated_at = $selectedAt
+                WHERE session_id = $sessionId AND telegram_user_id = $userId AND status = $analyzingStatus;
+                """;
+            reuse.Parameters.AddWithValue("$userId", telegramUserId);
+            reuse.Parameters.AddWithValue("$profileId", profile.Id.ToString());
+            reuse.Parameters.AddWithValue("$revisionId", profile.RevisionId.ToString());
+            reuse.Parameters.AddWithValue("$analysisArtifactId", analysisArtifactId.ToString());
+            reuse.Parameters.AddWithValue("$sessionId", sessionId.ToString("N"));
+            reuse.Parameters.AddWithValue("$selectedAt", selectedAt.ToString("O"));
+            reuse.Parameters.AddWithValue("$completedStatus", (int)StyleProfileIntakeStatus.Completed);
+            reuse.Parameters.AddWithValue("$analyzingStatus", (int)StyleProfileIntakeStatus.Analyzing);
+            await reuse.ExecuteNonQueryAsync(cancellationToken);
+            StoredStyleProfile existingProfile = await GetProfileAsync(
+                connection, transaction, telegramUserId, profile.Id, cancellationToken)
+                ?? throw new InvalidOperationException("The existing style profile was not found.");
+            await transaction.CommitAsync(cancellationToken);
+            return new PublishStyleProfileRevisionResult.Existing(
+                existingProfile,
+                existingRevision,
+                new ActiveStyleProfileSelection(
+                    telegramUserId, profile.Id, profile.RevisionId, selectedAt));
+        }
+
         StyleProfileId? duplicate = await FindProfileByNameAsync(
             connection, transaction, telegramUserId, intake.NormalizedName, cancellationToken);
         if (duplicate is not null && duplicate.Value != profile.Id)
@@ -577,6 +618,30 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
         command.Parameters.AddWithValue("$normalizedName", normalizedName);
         object? value = await command.ExecuteScalarAsync(cancellationToken);
         return value is string id ? new StyleProfileId(Guid.ParseExact(id, "N")) : null;
+    }
+
+    private static async Task<StoredStyleProfile?> GetProfileAsync(
+        SqliteConnection connection,
+        SqliteTransaction? transaction,
+        long telegramUserId,
+        StyleProfileId profileId,
+        CancellationToken cancellationToken)
+    {
+        await using SqliteCommand command = connection.CreateCommand();
+        command.Transaction = transaction;
+        command.CommandText = """
+            SELECT profile_id, telegram_user_id, display_name, normalized_name, created_at
+            FROM style_profiles WHERE profile_id = $profileId AND telegram_user_id = $userId;
+            """;
+        command.Parameters.AddWithValue("$profileId", profileId.ToString());
+        command.Parameters.AddWithValue("$userId", telegramUserId);
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        return await reader.ReadAsync(cancellationToken)
+            ? new StoredStyleProfile(
+                new StyleProfileId(Guid.ParseExact(reader.GetString(0), "N")),
+                reader.GetInt64(1), reader.GetString(2), reader.GetString(3),
+                DateTimeOffset.Parse(reader.GetString(4), CultureInfo.InvariantCulture))
+            : null;
     }
 
     private static async Task<StyleProfileIntakeSession?> GetOpenIntakeAsync(

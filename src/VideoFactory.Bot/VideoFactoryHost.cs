@@ -286,6 +286,56 @@ public static class VideoFactoryHost
         builder.Services.AddSingleton<IStyleVisionApprovalStore>(services =>
             new SqliteStyleVisionApprovalStore(BuildConnectionString(services)));
         builder.Services.AddSingleton<StyleVisionAnalyzer>();
+        builder.Services.AddSingleton<IStyleReferenceCvAnalyzer>(services =>
+        {
+            FfmpegOptions ffmpeg = services.GetRequiredService<IOptions<FfmpegOptions>>().Value;
+            WhisperOptions python = services.GetRequiredService<IOptions<WhisperOptions>>().Value;
+            ProcessTimeoutOptions timeouts = services.GetRequiredService<IOptions<ProcessTimeoutOptions>>().Value;
+            return new PythonStyleReferenceCvAnalyzer(
+                services.GetRequiredService<IProcessRunner>(),
+                ffmpeg.FfmpegPath,
+                python.PythonPath,
+                Path.GetFullPath(Path.Combine(BuildWorkspaceRoot(services), "scripts/style-reference-cv-worker.py")),
+                TimeSpan.FromSeconds(timeouts.DecodeSeconds),
+                timeouts.MaxOutputBytes);
+        });
+        builder.Services.AddSingleton<IStyleReferenceAnalyzer>(services =>
+        {
+            FfmpegOptions ffmpeg = services.GetRequiredService<IOptions<FfmpegOptions>>().Value;
+            ProcessTimeoutOptions timeouts = services.GetRequiredService<IOptions<ProcessTimeoutOptions>>().Value;
+            return new LocalStyleReferenceAnalyzer(
+                services.GetRequiredService<IMediaProbe>(),
+                services.GetRequiredService<ISceneBoundaryDetector>(),
+                services.GetRequiredService<IProcessRunner>(),
+                ffmpeg.FfmpegPath,
+                TimeSpan.FromSeconds(timeouts.DecodeSeconds),
+                timeouts.MaxOutputBytes,
+                services.GetRequiredService<IAudioActivityDetector>(),
+                services.GetRequiredService<IWhisperTranscriber>(),
+                services.GetRequiredService<IOutputAudioQualityAnalyzer>(),
+                services.GetRequiredService<IStyleReferenceCvAnalyzer>(),
+                ffmpeg.FfprobePath);
+        });
+        builder.Services.AddSingleton<IStyleProfileReferenceSource>(services =>
+        {
+            StyleProfileVisionOptions options = services
+                .GetRequiredService<IOptions<StyleProfileVisionOptions>>().Value;
+            return new StyleProfileReferenceSource(
+                services.GetRequiredService<IStyleProfileStore>(),
+                services.GetRequiredService<IArtifactStore>(),
+                BuildWorkspaceRoot(services),
+                options.CostLimitUsd,
+                options.ConfidenceThresholdFraction);
+        });
+        builder.Services.AddSingleton<IStyleProfileArtifactPublisher>(services =>
+            new StyleProfileArtifactPublisher(
+                services.GetRequiredService<IArtifactStore>(),
+                BuildWorkspaceRoot(services)));
+        builder.Services.AddSingleton<CreateStyleProfileUseCase>();
+        builder.Services.AddSingleton<ActivateStyleProfileUseCase>();
+        builder.Services.AddSingleton<ListStyleProfilesUseCase>();
+        builder.Services.AddSingleton<GetActiveStyleProfileUseCase>();
+        builder.Services.AddSingleton<StyleVisionApprovalUseCase>();
          builder.Services.AddSingleton<IPlanningAttemptStore>(services =>
              new SqlitePlanningAttemptStore(BuildConnectionString(services)));
          builder.Services.AddSingleton<ICritiqueAttemptStore>(services =>
@@ -386,9 +436,11 @@ public static class VideoFactoryHost
                   BuildWorkspaceRoot(services),
                   services.GetRequiredService<RequestVariantChangeUseCase>(),
                   services.GetRequiredService<IJobStateStore>(),
-                  services.GetRequiredService<IStyleProfileStore>()));
+                   services.GetRequiredService<IStyleProfileStore>(),
+                   services.GetRequiredService<StyleVisionApprovalUseCase>()));
          builder.Services.AddHostedService<TelegramPollingService>();
          builder.Services.AddHostedService<TelegramJobNotificationWorker>();
+         builder.Services.AddHostedService<StyleProfileCreationWorker>();
         builder.Services.AddSingleton<PreparationStageExecutor>(services =>
         {
             ProcessTimeoutOptions timeouts = services.GetRequiredService<IOptions<ProcessTimeoutOptions>>().Value;

@@ -89,6 +89,37 @@ public sealed class SqliteStyleProfileStoreTests
     }
 
     [Fact]
+    public async Task SameDeterministicRevisionCompletesSecondIntakeWithoutDuplicate()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        ArtifactId reference = await RegisterArtifactAsync(database, "style-reference", "same-reference.mp4");
+        ArtifactId analysis = await RegisterArtifactAsync(database, "style-analysis", "same-analysis.json");
+        const long userId = 123456789;
+        SqliteStyleProfileStore store = new(database.ConnectionString);
+        StyleProfile profile = CreateProfile();
+
+        Guid firstSession = Guid.NewGuid();
+        await store.StartIntakeAsync(firstSession, userId, userId, CancellationToken.None);
+        await store.SetIntakeNameAsync(firstSession, userId, "First", CancellationToken.None);
+        await store.AttachReferenceAsync(firstSession, userId, reference, CancellationToken.None);
+        await store.PublishAsync(firstSession, userId, profile, analysis, CancellationToken.None);
+
+        Guid secondSession = Guid.NewGuid();
+        await store.StartIntakeAsync(secondSession, userId, userId, CancellationToken.None);
+        await store.SetIntakeNameAsync(secondSession, userId, "Second", CancellationToken.None);
+        await store.AttachReferenceAsync(secondSession, userId, reference, CancellationToken.None);
+        PublishStyleProfileRevisionResult repeated = await store.PublishAsync(
+            secondSession, userId, profile, analysis, CancellationToken.None);
+
+        PublishStyleProfileRevisionResult.Existing existing =
+            Assert.IsType<PublishStyleProfileRevisionResult.Existing>(repeated);
+        Assert.Equal(profile.RevisionId, existing.Selection.RevisionId);
+        Assert.Single(await store.ListProfilesAsync(userId, CancellationToken.None));
+        Assert.Single(await store.ListLibraryAsync(userId, CancellationToken.None));
+        Assert.Null(await store.GetOpenIntakeAsync(userId, CancellationToken.None));
+    }
+
+    [Fact]
     public async Task UnfinishedIntakeStatesSurviveNewStoreInstance()
     {
         await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();

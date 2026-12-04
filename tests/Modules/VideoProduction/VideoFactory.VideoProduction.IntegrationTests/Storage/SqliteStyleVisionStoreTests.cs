@@ -1,6 +1,7 @@
 using Microsoft.Data.Sqlite;
 using VideoFactory.VideoProduction.Application.StyleProfiles;
 using VideoFactory.VideoProduction.Infrastructure.Storage;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 
 namespace VideoFactory.VideoProduction.IntegrationTests.Storage;
 
@@ -99,13 +100,20 @@ public sealed class SqliteStyleVisionStoreTests
                 CompletionTokens = 2,
                 ActualCostUsd = 0.003m,
                 Status = "succeeded",
-                CompletedAt = DateTimeOffset.UtcNow
+                CompletedAt = DateTimeOffset.UtcNow,
+                Analysis = new StyleVisionAnalysis(
+                    new StyleCategory<CaptionLayout>(CaptionLayout.LowerThird, 0.9m),
+                    new StyleCategory<PaletteStyle>(PaletteStyle.Warm, 0.8m),
+                    new StyleCategory<TransitionKind>(TransitionKind.Cut, 0.95m),
+                    new StyleCategory<VisualHookKind>(VisualHookKind.ProductReveal, 0.75m))
             };
             await store.SaveAsync(succeeded, CancellationToken.None);
             await store.SaveAsync(succeeded, CancellationToken.None);
 
             StyleVisionCostLedger restored = await new SqliteStyleVisionAttemptStore(connectionString)
                 .GetLedgerAsync(sessionId, CancellationToken.None);
+            StyleVisionAttemptRecord? restoredAttempt = await new SqliteStyleVisionAttemptStore(connectionString)
+                .FindSucceededAsync(sessionId, CancellationToken.None);
             await using SqliteConnection connection = new(connectionString);
             await connection.OpenAsync();
             await using SqliteCommand count = connection.CreateCommand();
@@ -115,6 +123,7 @@ public sealed class SqliteStyleVisionStoreTests
             Assert.Equal(StyleVisionCostLedgerState.Known, restored.State);
             Assert.Equal(0.003m, restored.ActualCostUsd);
             Assert.True(restored.HasCompletedAttempt);
+            Assert.Equal(PaletteStyle.Warm, restoredAttempt!.Analysis!.Palette.Value);
             Assert.Equal(1L, (long)(await count.ExecuteScalarAsync())!);
         }
         finally

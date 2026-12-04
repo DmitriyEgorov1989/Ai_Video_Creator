@@ -40,7 +40,11 @@ public abstract record StyleVisionAnalyzerResult
     /// <summary>Анализ успешно завершён и стоимость сохранена.</summary>
     /// <param name="Analysis">Доменные категории; <see langword="null" /> недопустимы.</param>
     /// <param name="Usage">Фактические usage и стоимость; <see langword="null" /> недопустимы.</param>
-    public sealed record Succeeded(StyleVisionAnalysis Analysis, StyleVisionUsage Usage) : StyleVisionAnalyzerResult;
+    public sealed record Succeeded(
+        StyleVisionAnalysis Analysis,
+        StyleVisionUsage Usage,
+        string Provider = "unknown",
+        string Model = "unknown") : StyleVisionAnalyzerResult;
 
     /// <summary>До платного вызова требуется подтверждение пользователя.</summary>
     /// <param name="Estimate">Оценка провайдера; <see langword="null" /> недопустима.</param>
@@ -113,6 +117,7 @@ public sealed record StyleVisionCostLedger(
 /// <param name="Model">Имя модели; <see langword="null" /> недопустимо.</param>
 /// <param name="StartedAt">Время начала.</param>
 /// <param name="CompletedAt">Время завершения или <see langword="null" /> для started.</param>
+/// <param name="Analysis">Проверенный результат или <see langword="null" />, если попытка не завершилась успешно.</param>
 public sealed record StyleVisionAttemptRecord(
     Guid AttemptId,
     Guid IntakeSessionId,
@@ -129,7 +134,8 @@ public sealed record StyleVisionAttemptRecord(
     string Provider,
     string Model,
     DateTimeOffset StartedAt,
-    DateTimeOffset? CompletedAt);
+    DateTimeOffset? CompletedAt,
+    StyleVisionAnalysis? Analysis = null);
 
 /// <summary>Хранилище ledger платных vision-попыток.</summary>
 public interface IStyleVisionAttemptStore
@@ -143,6 +149,13 @@ public interface IStyleVisionAttemptStore
     /// <param name="attempt">Сохраняемая попытка; <see langword="null" /> недопустима.</param>
     /// <param name="cancellationToken">Токен отмены.</param>
     Task SaveAsync(StyleVisionAttemptRecord attempt, CancellationToken cancellationToken);
+
+    /// <summary>Возвращает сохранённый успешный результат или <see langword="null" />.</summary>
+    /// <param name="intakeSessionId">Идентификатор intake-сессии.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    Task<StyleVisionAttemptRecord?> FindSucceededAsync(
+        Guid intakeSessionId,
+        CancellationToken cancellationToken) => Task.FromResult<StyleVisionAttemptRecord?>(null);
 }
 
 /// <summary>Состояние подтверждения стоимости vision-вызова.</summary>
@@ -257,7 +270,24 @@ public sealed class StyleVisionAnalyzer
         if (ledger.State != StyleVisionCostLedgerState.Known || ledger.ActualCostUsd is not decimal accumulated)
             return new StyleVisionAnalyzerResult.Failed("style_vision.cost_unknown", "The stored style vision cost ledger does not permit an automatic provider retry.");
         if (ledger.HasCompletedAttempt)
+        {
+            StyleVisionAttemptRecord? completed = await attemptStore.FindSucceededAsync(
+                request.IntakeSessionId, cancellationToken);
+            if (completed?.Analysis is not null && completed.ActualCostUsd is decimal actualCost)
+            {
+                return new StyleVisionAnalyzerResult.Succeeded(
+                    completed.Analysis,
+                    new StyleVisionUsage(
+                        completed.PromptTokens ?? 0,
+                        completed.PromptCacheHitTokens ?? 0,
+                        completed.PromptCacheMissTokens ?? 0,
+                        completed.CompletionTokens ?? 0,
+                        actualCost),
+                    completed.Provider,
+                    completed.Model);
+            }
             return new StyleVisionAnalyzerResult.Failed("style_vision.attempt_already_completed", "The style vision provider intent has already completed.");
+        }
 
         StyleVisionCostEstimate estimate = await provider.EstimateCostAsync(request.VisionRequest, cancellationToken);
         StyleVisionApproval? approval = await approvalStore.FindAsync(request.IntakeSessionId, cancellationToken);
@@ -266,6 +296,15 @@ public sealed class StyleVisionAnalyzer
             && approval.EstimatedCostUsd == estimate.EstimatedCostUsd
             && approval.AccumulatedActualCostUsd == accumulated
             && approval.LimitUsd == request.CostLimitUsd;
+        bool rejected = approval is { Status: StyleVisionApprovalStatus.Rejected }
+            && approval.TelegramUserId == request.TelegramUserId
+            && approval.EstimatedCostUsd == estimate.EstimatedCostUsd
+            && approval.AccumulatedActualCostUsd == accumulated
+            && approval.LimitUsd == request.CostLimitUsd;
+        if (rejected)
+            return new StyleVisionAnalyzerResult.Failed(
+                "style_vision.cost_rejected",
+                "The user rejected the style vision cost estimate.");
         if (accumulated + estimate.EstimatedCostUsd > request.CostLimitUsd && !approved)
         {
             StyleVisionApproval pending = await approvalStore.SavePendingAsync(
@@ -296,14 +335,17 @@ public sealed class StyleVisionAnalyzer
 
         if (providerResult is StyleVisionResult.Succeeded succeeded)
         {
-            await attemptStore.SaveAsync(Complete(attempt, succeeded.Usage, null, null, "succeeded"), CancellationToken.None);
             StyleVisionProviderAnalysis source = succeeded.Analysis;
             StyleVisionAnalysis analysis = new(
                 MapCategory<CaptionLayout>(source.Captions, request.ConfidenceThresholdFraction),
                 MapCategory<PaletteStyle>(source.Palette, request.ConfidenceThresholdFraction),
                 MapCategory<TransitionKind>(source.Transition, request.ConfidenceThresholdFraction),
                 MapCategory<VisualHookKind>(source.VisualHook, request.ConfidenceThresholdFraction));
-            return new StyleVisionAnalyzerResult.Succeeded(analysis, succeeded.Usage);
+            await attemptStore.SaveAsync(
+                Complete(attempt, succeeded.Usage, null, null, "succeeded") with { Analysis = analysis },
+                CancellationToken.None);
+            return new StyleVisionAnalyzerResult.Succeeded(
+                analysis, succeeded.Usage, estimate.Provider, estimate.Model);
         }
 
         (string code, string diagnostic, StyleVisionUsage? usage, StyleVisionFailureKind kind, int? statusCode) = providerResult switch

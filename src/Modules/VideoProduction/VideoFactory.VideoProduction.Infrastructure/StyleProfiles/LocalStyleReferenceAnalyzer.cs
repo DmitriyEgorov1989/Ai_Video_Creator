@@ -355,8 +355,24 @@ public sealed class LocalStyleReferenceAnalyzer : IStyleReferenceAnalyzer
         {
             Directory.CreateDirectory(parentDirectory);
             if (Directory.Exists(outputDirectory))
-                return (ImmutableArray<StyleReferenceFrame>.Empty,
-                    Failed("analysis.frame_publish_conflict", "The frame output directory already exists."));
+            {
+                var existing = ImmutableArray.CreateBuilder<StyleReferenceFrame>();
+                int existingIndex = 0;
+                foreach ((long timestamp, StyleReferenceFramePurpose purpose) in selections.Distinct().Take(5))
+                {
+                    string fileName = $"{existingIndex:D3}-{purpose.ToString().ToLowerInvariant()}-{timestamp}.jpg";
+                    string existingPath = Path.Combine(outputDirectory, fileName);
+                    if (!File.Exists(existingPath) || new FileInfo(existingPath).Length == 0)
+                        return (ImmutableArray<StyleReferenceFrame>.Empty,
+                            Failed("analysis.frame_publish_conflict", "The published frame set is incomplete."));
+                    await using FileStream stream = File.OpenRead(existingPath);
+                    string sha256 = Convert.ToHexStringLower(await SHA256.HashDataAsync(stream, cancellationToken));
+                    existing.Add(new StyleReferenceFrame(
+                        fileName, timestamp, width, height, sha256, purpose));
+                    existingIndex++;
+                }
+                return (existing.ToImmutable(), null);
+            }
             Directory.CreateDirectory(stagingDirectory);
             int index = 0;
             foreach ((long timestamp, StyleReferenceFramePurpose purpose) in selections.Distinct().Take(5))

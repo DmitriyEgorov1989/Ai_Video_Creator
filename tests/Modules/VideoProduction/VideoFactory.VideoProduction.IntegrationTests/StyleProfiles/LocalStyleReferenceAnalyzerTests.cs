@@ -98,6 +98,13 @@ public sealed class LocalStyleReferenceAnalyzerTests
             Assert.Contains(succeeded.Analysis.Provenance, item => item.AnalyzerId == "ffmpeg");
             Assert.Contains(succeeded.Analysis.Provenance, item => item.AnalyzerId == "ffprobe");
             Assert.InRange(succeeded.Analysis.Frames.Length, 1, 5);
+            StyleReferenceAnalysisResult repeated = await analyzer.AnalyzeAsync(
+                new StyleReferenceAnalysisRequest(videoPath, referenceSha256, root, "frames"),
+                CancellationToken.None);
+            var repeatedSuccess = Assert.IsType<StyleReferenceAnalysisResult.Succeeded>(repeated);
+            Assert.Equal(
+                succeeded.Analysis.Frames.Select(frame => frame.Sha256),
+                repeatedSuccess.Analysis.Frames.Select(frame => frame.Sha256));
             Assert.Contains(succeeded.Analysis.Frames, frame => frame.Purpose == StyleReferenceFramePurpose.Opening);
             Assert.Contains(succeeded.Analysis.Frames, frame => frame.Purpose == StyleReferenceFramePurpose.Transition);
             foreach (StyleReferenceFrame frame in succeeded.Analysis.Frames)

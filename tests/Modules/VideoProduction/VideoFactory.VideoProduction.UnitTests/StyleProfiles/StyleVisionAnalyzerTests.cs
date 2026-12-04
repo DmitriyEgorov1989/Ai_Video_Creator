@@ -72,6 +72,46 @@ public sealed class StyleVisionAnalyzerTests
     }
 
     [Fact]
+    public async Task RejectedApprovalDoesNotCreateAnotherPendingVersionOrCallProvider()
+    {
+        StubProvider provider = new(0.02m, CreateProviderSuccess());
+        InMemoryApprovalStore approvals = new();
+        StyleVisionAnalyzer analyzer = new(provider, new InMemoryAttemptStore(), approvals);
+        StyleVisionAnalyzerRequest request = CreateAnalyzerRequest(costLimitUsd: 0.01m);
+        StyleVisionAnalyzerResult.CostApprovalRequired pending =
+            Assert.IsType<StyleVisionAnalyzerResult.CostApprovalRequired>(
+                await analyzer.ExecuteAsync(request, CancellationToken.None));
+        await approvals.ResolveAsync(
+            request.IntakeSessionId, request.TelegramUserId, pending.ApprovalVersion,
+            StyleVisionApprovalDecision.Reject, CancellationToken.None);
+
+        StyleVisionAnalyzerResult result = await analyzer.ExecuteAsync(request, CancellationToken.None);
+
+        StyleVisionAnalyzerResult.Failed failed = Assert.IsType<StyleVisionAnalyzerResult.Failed>(result);
+        Assert.Equal("style_vision.cost_rejected", failed.ErrorCode);
+        Assert.Equal(0, provider.AnalyzeCallCount);
+        Assert.Equal(pending.ApprovalVersion, (await approvals.FindAsync(
+            request.IntakeSessionId, CancellationToken.None))!.Version);
+    }
+
+    [Fact]
+    public async Task CompletedSuccessIsReturnedWithoutSecondProviderCall()
+    {
+        StubProvider provider = new(0m, CreateProviderSuccess());
+        InMemoryAttemptStore attempts = new();
+        StyleVisionAnalyzer analyzer = new(provider, attempts, new InMemoryApprovalStore());
+        StyleVisionAnalyzerRequest request = CreateAnalyzerRequest(1m);
+
+        await analyzer.ExecuteAsync(request, CancellationToken.None);
+        StyleVisionAnalyzerResult result = await analyzer.ExecuteAsync(request, CancellationToken.None);
+
+        StyleVisionAnalyzerResult.Succeeded succeeded =
+            Assert.IsType<StyleVisionAnalyzerResult.Succeeded>(result);
+        Assert.Equal(PaletteStyle.Warm, succeeded.Analysis.Palette.Value);
+        Assert.Equal(1, provider.AnalyzeCallCount);
+    }
+
+    [Fact]
     public async Task UnknownStartedAttemptBlocksAutomaticRetry()
     {
         StubProvider provider = new(0.02m, CreateProviderSuccess());
@@ -175,8 +215,18 @@ public sealed class StyleVisionAnalyzerTests
         public StyleVisionCostLedger Ledger { get; init; } =
             new(StyleVisionCostLedgerState.Known, 0m, false);
 
-        public Task<StyleVisionCostLedger> GetLedgerAsync(Guid intakeSessionId, CancellationToken cancellationToken) =>
-            Task.FromResult(Ledger);
+        public Task<StyleVisionCostLedger> GetLedgerAsync(Guid intakeSessionId, CancellationToken cancellationToken)
+        {
+            StyleVisionAttemptRecord? completed = Records.LastOrDefault(item => item.Status == "succeeded");
+            return Task.FromResult(completed is null
+                ? Ledger
+                : new StyleVisionCostLedger(StyleVisionCostLedgerState.Known, completed.ActualCostUsd, true));
+        }
+
+        public Task<StyleVisionAttemptRecord?> FindSucceededAsync(
+            Guid intakeSessionId,
+            CancellationToken cancellationToken) =>
+            Task.FromResult(Records.LastOrDefault(item => item.Status == "succeeded"));
 
         public Task SaveAsync(StyleVisionAttemptRecord attempt, CancellationToken cancellationToken)
         {

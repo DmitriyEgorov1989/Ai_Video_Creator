@@ -38,6 +38,7 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
     private readonly RequestVariantChangeUseCase? variantChangeUseCase;
     private readonly IJobStateStore? jobStateStore;
     private readonly IStyleProfileStore? styleProfileStore;
+    private readonly StyleVisionApprovalUseCase? styleVisionApprovalUseCase;
 
     /// <summary>Создаёт обработчик intake.</summary>
     public TelegramUpdateHandler(
@@ -55,7 +56,8 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
         string? workspaceRoot = null,
         RequestVariantChangeUseCase? variantChangeUseCase = null,
         IJobStateStore? jobStateStore = null,
-        IStyleProfileStore? styleProfileStore = null)
+        IStyleProfileStore? styleProfileStore = null,
+        StyleVisionApprovalUseCase? styleVisionApprovalUseCase = null)
     {
         ArgumentNullException.ThrowIfNull(telegramOptions);
         ArgumentNullException.ThrowIfNull(limitsOptions);
@@ -78,6 +80,7 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
         this.variantChangeUseCase = variantChangeUseCase;
         this.jobStateStore = jobStateStore;
         this.styleProfileStore = styleProfileStore;
+        this.styleVisionApprovalUseCase = styleVisionApprovalUseCase;
     }
 
     /// <inheritdoc />
@@ -88,6 +91,11 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
         if (query.UserId != telegramOptions.AllowedUserId)
         {
             return TelegramCallbackResult.Forbidden;
+        }
+
+        if (query.Data.StartsWith("style-profile-cost:", StringComparison.Ordinal))
+        {
+            return await HandleStyleProfileCostCallbackAsync(query, cancellationToken);
         }
 
         if (query.Data.StartsWith("style-profile:", StringComparison.Ordinal))
@@ -146,6 +154,58 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
         {
             PlanningApprovalResult.Applied or PlanningApprovalResult.AlreadyResolved => TelegramCallbackResult.Applied,
             PlanningApprovalResult.Forbidden => TelegramCallbackResult.Forbidden,
+            _ => TelegramCallbackResult.Stale
+        };
+    }
+
+    private async Task<TelegramCallbackResult> HandleStyleProfileCostCallbackAsync(
+        TelegramCallbackQuery query,
+        CancellationToken cancellationToken)
+    {
+        if (styleVisionApprovalUseCase is null)
+            return TelegramCallbackResult.Stale;
+
+        string[] parts = query.Data.Split(':', StringSplitOptions.None);
+        if (parts.Length != 4
+            || !Guid.TryParseExact(parts[1], "N", out Guid sessionId)
+            || !int.TryParse(parts[2], out int version)
+            || parts[3] is not ("approve" or "reject"))
+        {
+            return TelegramCallbackResult.Stale;
+        }
+
+        StyleVisionApprovalDecision decision = parts[3] == "approve"
+            ? StyleVisionApprovalDecision.Approve
+            : StyleVisionApprovalDecision.Reject;
+        StyleVisionApprovalUseCaseResult result = await styleVisionApprovalUseCase.ExecuteAsync(
+            new StyleVisionApprovalCommand(sessionId, query.UserId, version, decision),
+            cancellationToken);
+        if (decision == StyleVisionApprovalDecision.Reject
+            && styleProfileStore is not null
+            && result is StyleVisionApprovalUseCaseResult.Applied or StyleVisionApprovalUseCaseResult.AlreadyApplied)
+        {
+            await styleProfileStore.CancelIntakeAsync(sessionId, query.UserId, cancellationToken);
+        }
+
+        string message = result switch
+        {
+            StyleVisionApprovalUseCaseResult.Applied when decision == StyleVisionApprovalDecision.Approve =>
+                "Стоимость подтверждена. Продолжаю создание шаблона.",
+            StyleVisionApprovalUseCaseResult.AlreadyApplied when decision == StyleVisionApprovalDecision.Approve =>
+                "Стоимость уже подтверждена. Создание шаблона продолжается.",
+            StyleVisionApprovalUseCaseResult.Applied or StyleVisionApprovalUseCaseResult.AlreadyApplied =>
+                "Создание шаблона отменено.",
+            StyleVisionApprovalUseCaseResult.AlreadyResolved => "Решение уже было принято.",
+            StyleVisionApprovalUseCaseResult.Forbidden => "Это действие недоступно.",
+            _ => "Запрос подтверждения устарел или уже закрыт."
+        };
+        await responder.SendTextAsync(query.ChatId, message, cancellationToken);
+        return result switch
+        {
+            StyleVisionApprovalUseCaseResult.Applied
+                or StyleVisionApprovalUseCaseResult.AlreadyApplied
+                or StyleVisionApprovalUseCaseResult.AlreadyResolved => TelegramCallbackResult.Applied,
+            StyleVisionApprovalUseCaseResult.Forbidden => TelegramCallbackResult.Forbidden,
             _ => TelegramCallbackResult.Stale
         };
     }
@@ -303,15 +363,21 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
 
         if (query.Data == "style-profile:add")
         {
+            Guid sessionId = Guid.NewGuid();
             StartStyleProfileIntakeResult result = await styleProfileStore.StartIntakeAsync(
-                Guid.NewGuid(), query.UserId, query.ChatId, cancellationToken);
+                sessionId, query.UserId, query.ChatId, cancellationToken);
+            if (result is StartStyleProfileIntakeResult.Rejected rejected)
+            {
+                logger?.LogWarning(
+                    "Style profile operation failed for {SessionId} {ProfileId} at {Stage}: {ErrorCode} {Diagnostic}",
+                    sessionId, null, "IntakeStart", rejected.Code, rejected.Message);
+            }
             string message = result switch
             {
                 StartStyleProfileIntakeResult.Started => "Введите название нового шаблона.",
                 StartStyleProfileIntakeResult.Existing existing => DescribeStyleProfileIntakeStep(existing.Session),
                 StartStyleProfileIntakeResult.Conflict conflict => DescribeStyleProfileIntakeStep(conflict.Current),
-                StartStyleProfileIntakeResult.Rejected rejected =>
-                    $"Не удалось начать добавление шаблона: {rejected.Code}",
+                StartStyleProfileIntakeResult.Rejected => "Не удалось начать добавление шаблона.",
                 _ => "Не удалось начать добавление шаблона."
             };
             await responder.SendTextAsync(
@@ -327,10 +393,16 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
         {
             SetActiveStyleProfileResult result = await styleProfileStore.SetActiveAsync(
                 query.UserId, null, cancellationToken);
+            if (result is SetActiveStyleProfileResult.Rejected rejected)
+            {
+                logger?.LogWarning(
+                    "Style profile operation failed for {SessionId} {ProfileId} at {Stage}: {ErrorCode} {Diagnostic}",
+                    null, null, "Selection", rejected.Code, rejected.Message);
+            }
             string message = result switch
             {
                 SetActiveStyleProfileResult.Applied or SetActiveStyleProfileResult.AlreadyApplied => "Шаблон отключён.",
-                SetActiveStyleProfileResult.Rejected rejected => $"Не удалось отключить шаблон: {rejected.Code}",
+                SetActiveStyleProfileResult.Rejected => "Не удалось отключить шаблон.",
                 _ => "Не удалось отключить шаблон."
             };
             await responder.SendTextAsync(query.ChatId, message, cancellationToken);
@@ -345,11 +417,17 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
         {
             SetActiveStyleProfileResult result = await styleProfileStore.SetActiveAsync(
                 query.UserId, new StyleProfileRevisionId(revisionGuid), cancellationToken);
+            if (result is SetActiveStyleProfileResult.Rejected rejected)
+            {
+                logger?.LogWarning(
+                    "Style profile operation failed for {SessionId} {ProfileId} at {Stage}: {ErrorCode} {Diagnostic}",
+                    null, null, "Selection", rejected.Code, rejected.Message);
+            }
             string message = result switch
             {
                 SetActiveStyleProfileResult.Applied or SetActiveStyleProfileResult.AlreadyApplied => "Шаблон выбран.",
                 SetActiveStyleProfileResult.RevisionNotFound => "Шаблон больше недоступен.",
-                SetActiveStyleProfileResult.Rejected rejected => $"Не удалось выбрать шаблон: {rejected.Code}",
+                SetActiveStyleProfileResult.Rejected => "Не удалось выбрать шаблон.",
                 _ => "Не удалось выбрать шаблон."
             };
             await responder.SendTextAsync(query.ChatId, message, cancellationToken);
@@ -379,12 +457,18 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
         {
             StyleProfileIntakeUpdateResult result = await styleProfileStore!.SetIntakeNameAsync(
                 intake.SessionId, update.UserId, update.Text!.Trim(), cancellationToken);
+            if (result is StyleProfileIntakeUpdateResult.Rejected rejected)
+            {
+                logger?.LogWarning(
+                    "Style profile operation failed for {SessionId} {ProfileId} at {Stage}: {ErrorCode} {Diagnostic}",
+                    intake.SessionId, null, "IntakeName", rejected.Code, rejected.Message);
+            }
             string message = result switch
             {
                 StyleProfileIntakeUpdateResult.Updated or StyleProfileIntakeUpdateResult.AlreadyApplied =>
                     "Название сохранено. Отправьте одно эталонное видео.",
                 StyleProfileIntakeUpdateResult.DuplicateName => "Шаблон с таким названием уже существует.",
-                StyleProfileIntakeUpdateResult.Rejected rejected => $"Не удалось сохранить название: {rejected.Code}",
+                StyleProfileIntakeUpdateResult.Rejected => "Не удалось сохранить название.",
                 _ => "Состояние добавления шаблона изменилось. Откройте раздел Шаблоны ещё раз."
             };
             await responder.SendTextAsync(update.ChatId, message, cancellationToken);
@@ -474,6 +558,12 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
         };
         StyleProfileIntakeUpdateResult attachment = await styleProfileStore!.AttachReferenceAsync(
             intake.SessionId, update.UserId, artifactId, cancellationToken);
+        if (attachment is StyleProfileIntakeUpdateResult.Rejected rejected)
+        {
+            logger?.LogWarning(
+                "Style profile operation failed for {SessionId} {ProfileId} at {Stage}: {ErrorCode} {Diagnostic}",
+                intake.SessionId, null, "ReferenceAttachment", rejected.Code, rejected.Message);
+        }
         if (attachment is not StyleProfileIntakeUpdateResult.Updated
             and not StyleProfileIntakeUpdateResult.AlreadyApplied)
         {
@@ -482,7 +572,7 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
         await responder.SendTextAsync(
             update.ChatId,
             attachment is StyleProfileIntakeUpdateResult.Updated or StyleProfileIntakeUpdateResult.AlreadyApplied
-                ? "Эталон принят. Анализ шаблона ожидает запуска."
+                ? "Эталон принят. Создаю шаблон."
                 : "Не удалось привязать эталонное видео.",
             cancellationToken);
     }
