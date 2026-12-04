@@ -6,7 +6,7 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Storage;
 public sealed class SqliteMigrationTests
 {
     [Fact]
-    public async Task VersionEighteenPreservesExistingDataAndCanRunAgain()
+    public async Task LatestSchemaPreservesExistingDataAndCanRunAgain()
     {
         string path = Path.Combine(Path.GetTempPath(), $"style-profile-upgrade-{Guid.NewGuid():N}.db");
         string cs = $"Data Source={path};Pooling=False";
@@ -33,7 +33,7 @@ public sealed class SqliteMigrationTests
             await runner.InitializeAsync(CancellationToken.None);
 
             command.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
-            Assert.Equal(18L, (long)(await command.ExecuteScalarAsync())!);
+            Assert.Equal(19L, (long)(await command.ExecuteScalarAsync())!);
             command.CommandText = "SELECT comment FROM jobs WHERE job_id = 'existing-job';";
             Assert.Equal("keep", await command.ExecuteScalarAsync());
             command.CommandText = "SELECT relative_path FROM artifacts WHERE artifact_id = 'existing-artifact';";
@@ -325,11 +325,13 @@ public sealed class SqliteMigrationTests
                   Assert.Contains("style_profile_revisions", tables);
                   Assert.Contains("user_style_profile_selections", tables);
                   Assert.Contains("style_profile_intake_sessions", tables);
+                  Assert.Contains("style_profile_vision_attempts", tables);
+                  Assert.Contains("style_profile_vision_approvals", tables);
 
                 await using SqliteCommand journalCommand = connection.CreateCommand();
                 journalCommand.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
                 long migrationCount = (long)(await journalCommand.ExecuteScalarAsync())!;
-                 Assert.Equal(18, migrationCount);
+                 Assert.Equal(19, migrationCount);
 
                  await using SqliteCommand planningColumnsCommand = connection.CreateCommand();
                  planningColumnsCommand.CommandText = """

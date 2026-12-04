@@ -302,6 +302,14 @@ public sealed class SqliteMigrationRunner
                 cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
         }
 
+        if (!await IsAppliedAsync(connection, transaction, 19, cancellationToken))
+        {
+            await ExecuteAsync(connection, transaction, StyleVisionSchemaSql, cancellationToken);
+            await ExecuteAsync(connection, transaction,
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (19, $appliedAt);",
+                cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
         await transaction.CommitAsync(cancellationToken);
         await ExecuteAsync(connection, transaction: null, "PRAGMA foreign_keys = ON;", cancellationToken);
     }
@@ -849,5 +857,56 @@ public sealed class SqliteMigrationRunner
         CREATE UNIQUE INDEX ux_style_profile_intake_one_open_user
             ON style_profile_intake_sessions (telegram_user_id)
             WHERE status IN (0, 1, 2);
+        """;
+
+    private const string StyleVisionSchemaSql = """
+        CREATE TABLE style_profile_vision_attempts (
+            attempt_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            attempt_key TEXT NOT NULL UNIQUE,
+            estimated_cost_usd TEXT NOT NULL,
+            prompt_tokens INTEGER NULL CHECK (prompt_tokens IS NULL OR prompt_tokens >= 0),
+            prompt_cache_hit_tokens INTEGER NULL CHECK (prompt_cache_hit_tokens IS NULL OR prompt_cache_hit_tokens >= 0),
+            prompt_cache_miss_tokens INTEGER NULL CHECK (prompt_cache_miss_tokens IS NULL OR prompt_cache_miss_tokens >= 0),
+            completion_tokens INTEGER NULL CHECK (completion_tokens IS NULL OR completion_tokens >= 0),
+            actual_cost_usd TEXT NULL,
+            status TEXT NOT NULL CHECK (status IN ('started', 'succeeded', 'failed')),
+            error_code TEXT NULL,
+            safe_diagnostic TEXT NULL,
+            provider TEXT NOT NULL,
+            model TEXT NOT NULL,
+            started_at TEXT NOT NULL,
+            completed_at TEXT NULL,
+            FOREIGN KEY (session_id) REFERENCES style_profile_intake_sessions (session_id) ON DELETE CASCADE,
+            CHECK ((status = 'started' AND completed_at IS NULL) OR (status <> 'started' AND completed_at IS NOT NULL)),
+            CHECK (prompt_tokens IS NULL OR
+                (prompt_cache_hit_tokens IS NOT NULL AND prompt_cache_miss_tokens IS NOT NULL AND
+                 prompt_tokens = prompt_cache_hit_tokens + prompt_cache_miss_tokens))
+        );
+
+        CREATE INDEX ix_style_profile_vision_attempts_session_status
+            ON style_profile_vision_attempts (session_id, status);
+
+        CREATE TABLE style_profile_vision_approvals (
+            approval_id TEXT PRIMARY KEY,
+            session_id TEXT NOT NULL,
+            telegram_user_id INTEGER NOT NULL,
+            version INTEGER NOT NULL CHECK (version > 0),
+            estimated_cost_usd TEXT NOT NULL,
+            accumulated_actual_cost_usd TEXT NOT NULL,
+            limit_usd TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('Pending', 'Approved', 'Rejected')),
+            created_at TEXT NOT NULL,
+            decided_at TEXT NULL,
+            FOREIGN KEY (session_id) REFERENCES style_profile_intake_sessions (session_id) ON DELETE CASCADE,
+            UNIQUE (session_id, version),
+            CHECK ((status = 'Pending' AND decided_at IS NULL) OR (status <> 'Pending' AND decided_at IS NOT NULL))
+        );
+
+        CREATE UNIQUE INDEX ux_style_profile_vision_approvals_pending
+            ON style_profile_vision_approvals (session_id) WHERE status = 'Pending';
+        CREATE INDEX ix_style_profile_vision_approvals_snapshot
+            ON style_profile_vision_approvals
+              (session_id, estimated_cost_usd, accumulated_actual_cost_usd, limit_usd, status);
         """;
 }

@@ -85,6 +85,53 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
+    public void StyleProfileVisionConfidenceThresholdOutsideUnitIntervalIsRejected()
+    {
+        IConfiguration configuration = BuildConfiguration(new Dictionary<string, string?>
+        {
+            ["StyleProfileVision:ConfidenceThresholdFraction"] = "1.01"
+        });
+        using ServiceProvider services = BuildServices(configuration);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => services.GetRequiredService<IOptions<StyleProfileVisionOptions>>().Value);
+
+        Assert.Contains(
+            "StyleProfileVision:ConfidenceThresholdFraction must be between 0 and 1.",
+            exception.Failures);
+    }
+
+    [Fact]
+    public void EmptyStyleProfileVisionModelIsRejected()
+    {
+        IConfiguration configuration = BuildConfiguration(new Dictionary<string, string?>
+        {
+            ["StyleProfileVision:Model"] = " "
+        });
+        using ServiceProvider services = BuildServices(configuration);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => services.GetRequiredService<IOptions<StyleProfileVisionOptions>>().Value);
+
+        Assert.Contains("StyleProfileVision:Model is required.", exception.Failures);
+    }
+
+    [Fact]
+    public void UnsupportedStyleProfileVisionModelIsRejected()
+    {
+        IConfiguration configuration = BuildConfiguration(new Dictionary<string, string?>
+        {
+            ["StyleProfileVision:Model"] = "text-only-model"
+        });
+        using ServiceProvider services = BuildServices(configuration);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => services.GetRequiredService<IOptions<StyleProfileVisionOptions>>().Value);
+
+        Assert.Contains("StyleProfileVision:Model must be 'deepseek-flash'.", exception.Failures);
+    }
+
+    [Fact]
     public void NonPositiveTelegramProgressIntervalIsRejected()
     {
         IConfiguration configuration = BuildConfiguration(new Dictionary<string, string?>

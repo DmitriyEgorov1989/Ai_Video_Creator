@@ -144,6 +144,24 @@ public static class ConfigurationRegistration
             .Validate(options => options.JobLimitUsd <= 0.10m,
                 "Planning:JobLimitUsd must not exceed 0.10 USD.");
 
+        OptionsBuilder<StyleProfileVisionOptions> styleProfileVision = services
+            .AddOptions<StyleProfileVisionOptions>()
+            .Bind(configuration.GetSection(StyleProfileVisionOptions.SectionName))
+            .Validate(options => !string.IsNullOrWhiteSpace(options.Model),
+                "StyleProfileVision:Model is required.")
+            .Validate(options => string.Equals(options.Model, "deepseek-flash", StringComparison.OrdinalIgnoreCase),
+                "StyleProfileVision:Model must be 'deepseek-flash'.")
+            .Validate(options => options.CostLimitUsd >= 0m,
+                "StyleProfileVision:CostLimitUsd must not be negative.")
+            .Validate(options => options.CostLimitUsd <= 0.10m,
+                "StyleProfileVision:CostLimitUsd must not exceed 0.10 USD.")
+            .Validate(options => options.ConfidenceThresholdFraction is >= 0m and <= 1m,
+                "StyleProfileVision:ConfidenceThresholdFraction must be between 0 and 1.")
+            .Validate(options => options.MaxOutputTokens > 0,
+                "StyleProfileVision:MaxOutputTokens must be greater than zero.")
+            .Validate(options => options.TimeoutSeconds > 0,
+                "StyleProfileVision:TimeoutSeconds must be greater than zero.");
+
         OptionsBuilder<CriticOptions> critic = services.AddOptions<CriticOptions>()
             .Bind(configuration.GetSection(CriticOptions.SectionName))
             .Validate(options => options.MaxRemounts >= 0,
@@ -181,6 +199,7 @@ public static class ConfigurationRegistration
             outputQuality.ValidateOnStart();
             aiApi.ValidateOnStart();
             planning.ValidateOnStart();
+            styleProfileVision.ValidateOnStart();
             critic.ValidateOnStart();
             processTimeouts.ValidateOnStart();
         }

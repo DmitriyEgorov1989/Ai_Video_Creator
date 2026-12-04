@@ -27,6 +27,7 @@ using VideoFactory.VideoProduction.Infrastructure.QualityAssurance;
 using VideoFactory.VideoProduction.Infrastructure.Packaging;
 using VideoFactory.VideoProduction.Infrastructure.Delivery;
 using VideoFactory.VideoProduction.Infrastructure.Planning;
+using VideoFactory.VideoProduction.Infrastructure.StyleProfiles;
 using VideoFactory.VideoProduction.Application.Delivery;
 using VideoFactory.VideoProduction.Application.Jobs.Cancellation;
 using VideoFactory.VideoProduction.Application.Events;
@@ -122,6 +123,7 @@ public static class VideoFactoryHost
                 timeouts.MaxOutputBytes);
         });
         builder.Services.AddSingleton<HttpClient>();
+        builder.Services.AddKeyedSingleton<HttpClient>("style-profile-vision", (_, _) => new HttpClient());
         builder.Services.AddSingleton<IEditPlanProvider>(services =>
         {
             AiApiOptions ai = services.GetRequiredService<IOptions<AiApiOptions>>().Value;
@@ -137,6 +139,25 @@ public static class VideoFactoryHost
                 MaxOutputTokens = ai.MaxOutputTokens,
                 TimeoutSeconds = ai.TimeoutSeconds
             });
+        });
+        builder.Services.AddSingleton<IStyleVisionProvider>(services =>
+        {
+            AiApiOptions ai = services.GetRequiredService<IOptions<AiApiOptions>>().Value;
+            StyleProfileVisionOptions vision = services
+                .GetRequiredService<IOptions<StyleProfileVisionOptions>>().Value;
+            return new DeepSeekStyleVisionProvider(
+                services.GetRequiredKeyedService<HttpClient>("style-profile-vision"),
+                new DeepSeekProviderOptions
+                {
+                    ApiKey = ai.ApiKey,
+                    BaseAddress = new Uri(ai.BaseAddress),
+                    Model = vision.Model,
+                    InputCacheHitPriceUsdPerMillionTokens = ai.InputCacheHitPriceUsdPerMillionTokens,
+                    InputCacheMissPriceUsdPerMillionTokens = ai.InputCacheMissPriceUsdPerMillionTokens,
+                    OutputPriceUsdPerMillionTokens = ai.OutputPriceUsdPerMillionTokens,
+                    MaxOutputTokens = vision.MaxOutputTokens,
+                    TimeoutSeconds = vision.TimeoutSeconds
+                });
         });
         builder.Services.AddSingleton<IAudioActivityDetector>(services =>
         {
@@ -260,6 +281,11 @@ public static class VideoFactoryHost
             new SqliteEditPlanRevisionStore(BuildConnectionString(services)));
         builder.Services.AddSingleton<IStyleProfileStore>(services =>
             new SqliteStyleProfileStore(BuildConnectionString(services)));
+        builder.Services.AddSingleton<IStyleVisionAttemptStore>(services =>
+            new SqliteStyleVisionAttemptStore(BuildConnectionString(services)));
+        builder.Services.AddSingleton<IStyleVisionApprovalStore>(services =>
+            new SqliteStyleVisionApprovalStore(BuildConnectionString(services)));
+        builder.Services.AddSingleton<StyleVisionAnalyzer>();
          builder.Services.AddSingleton<IPlanningAttemptStore>(services =>
              new SqlitePlanningAttemptStore(BuildConnectionString(services)));
          builder.Services.AddSingleton<ICritiqueAttemptStore>(services =>
@@ -598,6 +624,7 @@ public static class VideoFactoryHost
         _ = services.GetRequiredService<IOptions<AudioNormalizationOptions>>().Value;
          _ = services.GetRequiredService<IOptions<AiApiOptions>>().Value;
          _ = services.GetRequiredService<IOptions<PlanningOptions>>().Value;
+         _ = services.GetRequiredService<IOptions<StyleProfileVisionOptions>>().Value;
         _ = services.GetRequiredService<IOptions<ProcessTimeoutOptions>>().Value;
     }
 

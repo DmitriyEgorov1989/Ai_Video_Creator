@@ -322,3 +322,25 @@ public sealed class PlanningOptions
     /// <summary>Максимальная стоимость Job без подтверждения в долларах США.</summary>
     public decimal JobLimitUsd { get; init; } = 0.05m;
 }
+
+/// <summary>Параметры облачного визуального анализа профиля стиля.</summary>
+public sealed class StyleProfileVisionOptions
+{
+    /// <summary>Имя секции конфигурации.</summary>
+    public const string SectionName = "StyleProfileVision";
+
+    /// <summary>Имя модели с поддержкой image input; значение не допускает <see langword="null" />.</summary>
+    public string Model { get; init; } = "deepseek-flash";
+
+    /// <summary>Максимальная стоимость анализа без подтверждения в долларах США.</summary>
+    public decimal CostLimitUsd { get; init; } = 0.05m;
+
+    /// <summary>Минимальная подтверждаемая уверенность как доля от <c>0</c> до <c>1</c>.</summary>
+    public decimal ConfidenceThresholdFraction { get; init; } = 0.7m;
+
+    /// <summary>Максимальное число токенов в ответе визуального анализатора.</summary>
+    public int MaxOutputTokens { get; init; } = 512;
+
+    /// <summary>Предельная длительность HTTP-вызова в секундах.</summary>
+    public int TimeoutSeconds { get; init; } = 120;
+}
