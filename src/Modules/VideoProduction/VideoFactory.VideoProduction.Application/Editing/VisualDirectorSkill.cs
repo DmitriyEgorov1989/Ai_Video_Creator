@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Timeline;
 
 namespace VideoFactory.VideoProduction.Application.Editing;
@@ -71,6 +72,26 @@ public sealed class VisualDirectorSkill : IEditingSkill
                 []);
         }
 
+        StyleProfile? profile = context.StyleProfile;
+        StyleCategory<MotionLevel>? motion = profile?.Visual.Motion;
+        StyleCategory<PaletteStyle>? palette = profile?.Visual.Palette;
+        StyleCategory<TransitionKind>? transition = profile?.Transitions.DominantKind;
+        bool useMotion = motion is not null
+            && StyleProfileProjection.IsTrusted(motion, MotionLevel.Unknown);
+        bool usePalette = palette is not null
+            && StyleProfileProjection.IsTrusted(palette, PaletteStyle.Unknown);
+        bool useTransition = transition is not null
+            && StyleProfileProjection.IsTrusted(transition, TransitionKind.Unknown);
+        decimal zoomStrength = useMotion
+            ? motion!.Value switch
+            {
+                MotionLevel.Low => 0.04m,
+                MotionLevel.Medium => 0.1m,
+                MotionLevel.High => 0.2m,
+                _ => context.Style?.ZoomStrength ?? 0.12m
+            }
+            : context.Style?.ZoomStrength ?? 0.12m;
+
         ImmutableArray<VisualEffectInstruction>.Builder effects = ImmutableArray.CreateBuilder<VisualEffectInstruction>();
         int zoomIndex = 0;
         foreach (PacingShot shot in pacing.Shots.Where(shot => shot.Accent))
@@ -79,7 +100,7 @@ public sealed class VisualDirectorSkill : IEditingSkill
                 $"{Id}-zoom-{zoomIndex++}",
                 VisualEffectKind.DynamicZoom,
                 shot.Output,
-                context.Style?.ZoomStrength ?? 0.12m,
+                Math.Clamp(zoomStrength, 0m, 0.25m),
                 Id));
         }
 
@@ -94,8 +115,17 @@ public sealed class VisualDirectorSkill : IEditingSkill
                 Id));
         }
 
+        decimal transitionStrength = useTransition
+            ? transition!.Value switch
+            {
+                TransitionKind.Dissolve => 0.2m,
+                TransitionKind.Fade => 0.15m,
+                TransitionKind.Wipe => 0.25m,
+                _ => 0m
+            }
+            : context.Style?.TransitionStrength ?? 0.2m;
         int previousTransitionEnd = -1;
-        for (int index = 1; index < pacing.Shots.Length; index++)
+        for (int index = 1; index < pacing.Shots.Length && transitionStrength > 0m; index++)
         {
             int boundary = pacing.Shots[index].Output.StartFrame;
             int start = Math.Max(previousTransitionEnd, boundary - 1);
@@ -106,16 +136,25 @@ public sealed class VisualDirectorSkill : IEditingSkill
                 $"{Id}-transition-{index - 1}",
                 VisualEffectKind.VisualTransition,
                 new OutputRange(start, end),
-                context.Style?.TransitionStrength ?? 0.2m,
+                Math.Clamp(transitionStrength, 0m, 0.3m),
                 Id));
             previousTransitionEnd = end;
+        }
+
+        ImmutableArray<EditingDecisionReason>.Builder reasons = ImmutableArray.CreateBuilder<EditingDecisionReason>();
+        reasons.Add(new("visual.closed_effects", "Effects are derived from applied pacing and caption decisions."));
+        if (profile is not null && motion is not null && palette is not null && transition is not null)
+        {
+            reasons.Add(StyleProfileProjection.CategoryReason(profile, "visual.motion", motion, useMotion));
+            reasons.Add(StyleProfileProjection.CategoryReason(profile, "visual.palette", palette, usePalette));
+            reasons.Add(StyleProfileProjection.CategoryReason(profile, "visual.transition", transition, useTransition));
         }
 
         return new VisualDirectorDecision(
             Id,
             Version,
             EditingDecisionStatus.Applied,
-            [new("visual.closed_effects", "Effects are derived from applied pacing and caption decisions.")],
+            reasons.ToImmutable(),
             effects.ToImmutable());
     }
 }

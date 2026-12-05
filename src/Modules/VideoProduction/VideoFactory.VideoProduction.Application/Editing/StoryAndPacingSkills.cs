@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using VideoFactory.VideoProduction.Domain.Analysis;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Timeline;
 
 namespace VideoFactory.VideoProduction.Application.Editing;
@@ -160,24 +161,52 @@ public sealed class HookBuilderSkill : IEditingSkill
 
         Dictionary<SegmentId, SegmentAnalysisFeatures> features = context.SegmentFeatures
             .ToDictionary(item => item.SegmentId);
+        StyleProfile? profile = context.StyleProfile;
+        StyleCategory<VisualHookKind>? hook = profile?.Visual.Hook;
+        bool useProfileHook = hook is not null
+            && StyleProfileProjection.IsTrusted(hook, VisualHookKind.Unknown);
+        VisualHookKind? appliedHook = useProfileHook ? hook!.Value : null;
         ImmutableArray<HookCandidate> candidates = story.Segments
-            .Where(segment => segment.Role == StoryRole.Hook || segment.Role == StoryRole.Context)
+            .Where(segment => useProfileHook
+                || segment.Role == StoryRole.Hook
+                || segment.Role == StoryRole.Context)
             .Select(segment => new HookCandidate(
                 segment.SegmentId,
                 segment.Text,
                 features.TryGetValue(segment.SegmentId, out SegmentAnalysisFeatures? value)
-                    ? value.SemanticRelevance
-                    : 0.5m))
+                    ? value.SemanticRelevance + HookRoleBonus(appliedHook, segment.Role)
+                    : 0.5m + HookRoleBonus(appliedHook, segment.Role)))
             .OrderByDescending(candidate => candidate.Score)
             .ThenBy(candidate => candidate.SegmentId.Value)
             .ToImmutableArray();
+
+        ImmutableArray<EditingDecisionReason>.Builder reasons = ImmutableArray.CreateBuilder<EditingDecisionReason>();
+        reasons.Add(new("hook.ranked_known_candidates", "Hooks are ranked from known transcript segments."));
+        if (profile is not null && hook is not null)
+        {
+            reasons.Add(StyleProfileProjection.CategoryReason(
+                profile,
+                "hook.archetype",
+                hook,
+                useProfileHook));
+        }
 
         return candidates.IsEmpty
             ? new HookDecision(Id, Version, EditingDecisionStatus.Unavailable,
                 [new("hook.candidates_missing", "No real speech hook candidate is available.")], [])
             : new HookDecision(Id, Version, EditingDecisionStatus.Applied,
-                [new("hook.ranked_known_candidates", "Hooks are ranked from known transcript segments.")], candidates);
+                reasons.ToImmutable(), candidates);
     }
+
+    private static decimal HookRoleBonus(VisualHookKind? hook, StoryRole role) => (hook, role) switch
+    {
+        (VisualHookKind.ResultFirst, StoryRole.Value or StoryRole.Conclusion) => 0.25m,
+        (VisualHookKind.Demonstration, StoryRole.Context or StoryRole.Value) => 0.2m,
+        (VisualHookKind.ProductReveal, StoryRole.Hook) => 0.2m,
+        (VisualHookKind.TalkingHead, StoryRole.Hook or StoryRole.Context) => 0.15m,
+        (VisualHookKind.TextLed, StoryRole.Hook) => 0.15m,
+        _ => 0m
+    };
 }
 
 /// <summary>Удаляет только безопасные повторяющиеся и pause-covered границы.</summary>
@@ -363,6 +392,19 @@ public sealed class PacingDirectorSkill : IEditingSkill
         SmartCutDecision? cut = context.PreviousDecisions?.GetValueOrDefault("smart-cut") as SmartCutDecision;
         IReadOnlyDictionary<SegmentId, SourceMapping>? effectiveMappings = cut?.Edits
             .ToDictionary(edit => edit.SegmentId, edit => edit.Mapping);
+        StyleProfile? profile = context.StyleProfile;
+        decimal? medianShotMilliseconds = profile is null
+            ? null
+            : StyleProfileProjection.TrustedValue(profile.Pacing.MedianShotDurationMilliseconds);
+        decimal? cutsPerMinute = profile is null
+            ? null
+            : StyleProfileProjection.TrustedValue(profile.Pacing.CutsPerMinute);
+        decimal? openingShotMilliseconds = profile is null
+            ? null
+            : StyleProfileProjection.TrustedValue(profile.Pacing.OpeningShotDurationMilliseconds);
+        decimal? targetShotMilliseconds = ResolveTargetShotMilliseconds(
+            medianShotMilliseconds,
+            cutsPerMinute);
         int cursor = 0;
         long selectedDuration = context.Settings.TargetDurationSeconds is int targetSeconds
             ? targetSeconds * 1_000_000L
@@ -377,9 +419,10 @@ public sealed class PacingDirectorSkill : IEditingSkill
             SourceMapping mapping = effectiveMappings?.GetValueOrDefault(segment.Id) ?? segment.Mapping;
             if (index > 0 && cumulativeDuration >= selectedDuration)
                 break;
-            int duration = TimelineMath.ToNearestFrameCount(
+            long outputDurationMicroseconds = ResolveOutputDurationMicroseconds(
                 mapping.Master.DurationMicroseconds,
-                new FrameRate(30, 1));
+                index == 0 ? openingShotMilliseconds ?? targetShotMilliseconds : targetShotMilliseconds);
+            int duration = TimelineMath.ToNearestFrameCount(outputDurationMicroseconds, new FrameRate(30, 1));
             OutputRange output = new(cursor, cursor + duration);
             shots.Add(new(segment.Id, output,
                 index == 0 || context.Settings.Tempo == EditTempo.Dynamic && index % 2 == 1,
@@ -389,8 +432,59 @@ public sealed class PacingDirectorSkill : IEditingSkill
         }
 
         decimal density = cursor == 0 ? 0m : (context.AllowedSegments.Length - 1) / (decimal)cursor;
+        ImmutableArray<EditingDecisionReason>.Builder reasons = ImmutableArray.CreateBuilder<EditingDecisionReason>();
+        reasons.Add(new("pacing.contiguous_timeline", "Pacing creates a contiguous output timeline in frames."));
+        if (profile is not null)
+        {
+            reasons.Add(StyleProfileProjection.MetricReason(
+                profile,
+                "pacing.median-shot-duration",
+                profile.Pacing.MedianShotDurationMilliseconds,
+                medianShotMilliseconds is not null));
+            reasons.Add(StyleProfileProjection.MetricReason(
+                profile,
+                "pacing.cuts-per-minute",
+                profile.Pacing.CutsPerMinute,
+                cutsPerMinute is > 0m));
+            reasons.Add(StyleProfileProjection.MetricReason(
+                profile,
+                "pacing.opening-shot-duration",
+                profile.Pacing.OpeningShotDurationMilliseconds,
+                openingShotMilliseconds is not null));
+        }
         return new PacingDecision(Id, Version, EditingDecisionStatus.Applied,
-            [new("pacing.contiguous_timeline", "Pacing creates a contiguous output timeline in frames.")], shots.ToImmutable(), density);
+            reasons.ToImmutable(), shots.ToImmutable(), density);
+    }
+
+    private static decimal? ResolveTargetShotMilliseconds(
+        decimal? medianShotMilliseconds,
+        decimal? cutsPerMinute)
+    {
+        decimal? cutIntervalMilliseconds = cutsPerMinute is > 0m
+            ? 60_000m / cutsPerMinute.Value
+            : null;
+        return (medianShotMilliseconds, cutIntervalMilliseconds) switch
+        {
+            (decimal median, decimal cutInterval) => (median + cutInterval) / 2m,
+            (decimal median, null) => median,
+            (null, decimal cutInterval) => cutInterval,
+            _ => null
+        };
+    }
+
+    private static long ResolveOutputDurationMicroseconds(
+        long sourceDurationMicroseconds,
+        decimal? targetMilliseconds)
+    {
+        if (targetMilliseconds is null)
+        {
+            return sourceDurationMicroseconds;
+        }
+
+        decimal safeMilliseconds = Math.Clamp(targetMilliseconds.Value, 250m, 10_000m);
+        return checked((long)Math.Round(
+            safeMilliseconds * 1_000m,
+            MidpointRounding.AwayFromZero));
     }
 }
 

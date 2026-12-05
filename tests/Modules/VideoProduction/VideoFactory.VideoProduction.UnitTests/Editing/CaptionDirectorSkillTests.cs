@@ -2,12 +2,36 @@ using VideoFactory.VideoProduction.Application.Editing;
 using VideoFactory.VideoProduction.Domain.Analysis;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Timeline;
+using VideoFactory.VideoProduction.UnitTests.Fixtures;
 
 namespace VideoFactory.VideoProduction.UnitTests.Editing;
 
 public sealed class CaptionDirectorSkillTests
 {
+    [Fact]
+    public void TrustedNoneLayoutDisablesCaptionsWithProfileAudit()
+    {
+        ValidPlanFixture fixture = ValidPlanFixture.Create();
+        PacingDecision pacing = new(
+            "pacing-director", "1.0.0", EditingDecisionStatus.Applied, [],
+            [new PacingShot(fixture.Analysis.AllowedSegments[0].Id, new OutputRange(0, 90), true, false)],
+            0m);
+
+        CaptionDirectorDecision decision = Assert.IsType<CaptionDirectorDecision>(
+            new CaptionDirectorSkill().Evaluate(new EditingContext(
+                fixture.Analysis,
+                new ProductionSettings(null, captionsEnabled: true, musicEnabled: false),
+                PreviousDecisions: new Dictionary<string, EditingDecision> { [pacing.SkillId] = pacing },
+                StyleProfile: StyleProfileFixture.Create(
+                    captionLayout: new StyleCategory<CaptionLayout>(CaptionLayout.None, 0.9m)))));
+
+        Assert.Equal(EditingDecisionStatus.Skipped, decision.Status);
+        Assert.Empty(decision.Groups);
+        Assert.Contains(decision.Reasons, reason => reason.Code == "style.captions.layout.applied");
+    }
+
     [Fact]
     public void MultiSourceCaptionDoesNotUseWordFromAnotherMasterAtSameTime()
     {

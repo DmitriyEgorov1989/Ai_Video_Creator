@@ -3,6 +3,7 @@ using VideoFactory.VideoProduction.Application.Editing;
 using VideoFactory.VideoProduction.Domain.Analysis;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Timeline;
 using VideoFactory.VideoProduction.UnitTests.Fixtures;
 
@@ -175,6 +176,55 @@ public sealed class EditingSkillEngineTests
     }
 
     [Fact]
+    public void TrustedResultFirstProfileRanksOnlyNewTranscriptConclusionAsHook()
+    {
+        ValidPlanFixture fixture = ValidPlanFixture.Create();
+        AnalysisResult analysis = fixture.Analysis with
+        {
+            Speech =
+            [
+                new SpeechSegment(
+                    "New opening",
+                    new MasterRange(0, 1_000_000),
+                    [new WordTiming("New", new MasterRange(0, 400_000)), new WordTiming("opening", new MasterRange(400_000, 900_000))]),
+                new SpeechSegment(
+                    "New result",
+                    new MasterRange(3_000_000, 4_000_000),
+                    [new WordTiming("New", new MasterRange(3_000_000, 3_400_000)), new WordTiming("result", new MasterRange(3_400_000, 3_900_000))])
+            ],
+            Features = new AnalysisFeatureSet(
+            [
+                new SegmentAnalysisFeatures(fixture.Analysis.AllowedSegments[0].Id, 0.5m, 0.7m, 0.8m, 0.5m, 0.6m, 0.95m),
+                new SegmentAnalysisFeatures(fixture.Analysis.AllowedSegments[1].Id, 0.5m, 0.9m, 0.8m, 0.7m, 0.6m, 0.95m)
+            ])
+        };
+        StyleProfile profile = CreateStyleProfile(
+            visualHook: new StyleCategory<VisualHookKind>(VisualHookKind.ResultFirst, 0.9m));
+
+        EditingEvaluation evaluation = new EditingSkillEngine(
+        [new SemanticStorySkill(), new HookBuilderSkill()]).Evaluate(
+            new EditingContext(analysis, new ProductionSettings(null, true, false), StyleProfile: profile),
+            new EditingSkillConfiguration([new("semantic-story", true), new("hook-builder", true)]));
+
+        HookDecision hook = Assert.IsType<HookDecision>(evaluation.Decisions[1]);
+        Assert.Equal(fixture.Analysis.AllowedSegments[1].Id, hook.Candidates[0].SegmentId);
+        Assert.All(hook.Candidates, candidate => Assert.StartsWith("New ", candidate.Text, StringComparison.Ordinal));
+        Assert.Contains(hook.Reasons, reason => reason.Code == "style.hook.archetype.applied");
+        Assert.DoesNotContain(new string('a', 64), string.Join(' ', hook.Reasons.Select(reason => reason.Message)), StringComparison.Ordinal);
+
+        StyleProfile lowConfidenceProfile = CreateStyleProfile(
+            visualHook: new StyleCategory<VisualHookKind>(VisualHookKind.ResultFirst, 0.49m));
+        EditingEvaluation ignoredEvaluation = new EditingSkillEngine(
+        [new SemanticStorySkill(), new HookBuilderSkill()]).Evaluate(
+            new EditingContext(analysis, new ProductionSettings(null, true, false), StyleProfile: lowConfidenceProfile),
+            new EditingSkillConfiguration([new("semantic-story", true), new("hook-builder", true)]));
+        HookDecision ignoredHook = Assert.IsType<HookDecision>(ignoredEvaluation.Decisions[1]);
+
+        Assert.Equal(fixture.Analysis.AllowedSegments[0].Id, Assert.Single(ignoredHook.Candidates).SegmentId);
+        Assert.Contains(ignoredHook.Reasons, reason => reason.Code == "style.hook.archetype.skipped");
+    }
+
+    [Fact]
     public void SmartCutNeverCutsInsideAWordAndPacingIsContiguous()
     {
         ValidPlanFixture fixture = ValidPlanFixture.Create();
@@ -207,6 +257,60 @@ public sealed class EditingSkillEngineTests
         Assert.Equal(0, pacing.Shots[0].Output.StartFrame);
         Assert.Equal(pacing.Shots[0].Output.EndFrame, pacing.Shots[1].Output.StartFrame);
         Assert.Equal(150, pacing.Shots[^1].Output.EndFrame);
+    }
+
+    [Fact]
+    public void TrustedProfilePacingChangesOutputDurationsWithoutChangingSourceRanges()
+    {
+        ValidPlanFixture fixture = ValidPlanFixture.Create();
+        ImmutableArray<SourceMapping> sourceMappings =
+            [.. fixture.Analysis.AllowedSegments.Select(segment => segment.Mapping)];
+        StyleProfile profile = CreateStyleProfile(
+            medianShotDurationMilliseconds: StyleMetric.Known(1_000m, 0.9m));
+
+        PacingDecision pacing = Assert.IsType<PacingDecision>(new PacingDirectorSkill().Evaluate(
+            new EditingContext(
+                fixture.Analysis,
+                new ProductionSettings(null, true, false),
+                StyleProfile: profile)));
+
+        Assert.All(pacing.Shots, shot => Assert.Equal(30, shot.Output.DurationFrames));
+        Assert.Equal(
+            sourceMappings,
+            fixture.Analysis.AllowedSegments.Select(segment => segment.Mapping));
+        Assert.All(
+            pacing.Shots,
+            shot => Assert.Contains(
+                fixture.Analysis.AllowedSegments,
+                segment => segment.Id == shot.SegmentId
+                    && sourceMappings.Contains(segment.Mapping)));
+    }
+
+    [Fact]
+    public void LowConfidenceAndUnknownPacingProfilesPreserveCurrentOutput()
+    {
+        ValidPlanFixture fixture = ValidPlanFixture.Create();
+        EditingContext baselineContext = new(
+            fixture.Analysis,
+            new ProductionSettings(null, true, false));
+        PacingDecision baseline = Assert.IsType<PacingDecision>(
+            new PacingDirectorSkill().Evaluate(baselineContext));
+        StyleProfile[] ignoredProfiles =
+        [
+            CreateStyleProfile(medianShotDurationMilliseconds: StyleMetric.Known(1_000m, 0.49m)),
+            CreateStyleProfile()
+        ];
+
+        foreach (StyleProfile profile in ignoredProfiles)
+        {
+            PacingDecision actual = Assert.IsType<PacingDecision>(new PacingDirectorSkill().Evaluate(
+                baselineContext with { StyleProfile = profile }));
+
+            Assert.Equal(baseline.Shots.ToArray(), actual.Shots.ToArray());
+            Assert.Contains(
+                actual.Reasons,
+                reason => reason.Code == "style.pacing.median-shot-duration.skipped");
+        }
     }
 
     [Fact]
@@ -270,4 +374,28 @@ public sealed class EditingSkillEngineTests
         EditingDecisionStatus Status,
         ImmutableArray<EditingDecisionReason> Reasons)
         : EditingDecision(SkillId, SkillVersion, Status, Reasons);
+
+    private static StyleProfile CreateStyleProfile(
+        StyleMetric? medianShotDurationMilliseconds = null,
+        StyleCategory<VisualHookKind>? visualHook = null) => new(
+        StyleProfileId.New(),
+        StyleProfileRevisionId.New(),
+        new PacingStyleProfile(
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            medianShotDurationMilliseconds ?? StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown()),
+        new SpeechStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown(), StyleMetric.Unknown()),
+        new VisualStyleProfile(
+            new StyleCategory<MotionLevel>(MotionLevel.Unknown, 0m),
+            new StyleCategory<ExposureStyle>(ExposureStyle.Unknown, 0m),
+            new StyleCategory<PaletteStyle>(PaletteStyle.Unknown, 0m),
+            visualHook ?? new StyleCategory<VisualHookKind>(VisualHookKind.Unknown, 0m)),
+        new CaptionStyleProfile(new StyleCategory<CaptionLayout>(CaptionLayout.Unknown, 0m)),
+        new TransitionStyleProfile(new StyleCategory<TransitionKind>(TransitionKind.Unknown, 0m)),
+        new AudioStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown()),
+        [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))]);
 }

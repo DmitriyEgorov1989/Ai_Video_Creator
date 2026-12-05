@@ -1,12 +1,35 @@
 using VideoFactory.VideoProduction.Application.Editing;
 using VideoFactory.VideoProduction.Application.Planning;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.UnitTests.Fixtures;
 
 namespace VideoFactory.VideoProduction.UnitTests.Editing;
 
 public sealed class AudioDirectorSkillTests
 {
+    [Fact]
+    public void TrustedProfileAudioTargetsAreClampedToOperationalRange()
+    {
+        ValidPlanFixture fixture = ValidPlanFixture.Create();
+
+        AudioDirectorDecision decision = Assert.IsType<AudioDirectorDecision>(
+            new AudioDirectorSkill().Evaluate(new EditingContext(
+                fixture.Analysis,
+                new ProductionSettings(null, captionsEnabled: true, musicEnabled: true),
+                MusicAssetId: "music-1",
+                KnownAssetIds: new HashSet<string>(StringComparer.Ordinal) { "music-1" },
+                StyleProfile: StyleProfileFixture.Create(
+                    targetLoudnessLufs: StyleMetric.Known(-10m, 0.9m),
+                    maximumTruePeakDbtp: StyleMetric.Known(-9m, 0.9m)))));
+
+        Assert.Equal(-12m, decision.TargetLoudnessLufs);
+        Assert.Equal(-3m, decision.TruePeakDbtp);
+        Assert.True(decision.TruePeakDbtp <= -1m);
+        Assert.Contains(decision.Reasons, reason => reason.Code == "style.audio.loudness.applied");
+        Assert.Contains(decision.Reasons, reason => reason.Code == "style.audio.true-peak.applied");
+    }
+
     [Fact]
     public void ProducesSpeechPolicyAndDucksOnlyKnownMusicAsset()
     {

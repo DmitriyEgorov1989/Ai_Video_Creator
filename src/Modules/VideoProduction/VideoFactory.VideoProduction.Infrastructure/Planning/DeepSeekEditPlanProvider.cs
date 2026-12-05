@@ -116,7 +116,7 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
         DeepSeekRequest payload = new(
             options.Model,
             [
-                new DeepSeekMessage("system", BuildSystemInstruction()),
+                new DeepSeekMessage("system", BuildSystemInstruction(HasAppliedStyleConstraint(request))),
                 new DeepSeekMessage("user", BuildUserData(request))
             ],
             new DeepSeekResponseFormat("json_object"),
@@ -347,9 +347,13 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
             caption.Text!,
             new OutputRange(caption.Output!.StartFrame!.Value, caption.Output.EndFrame!.Value));
 
-    private static string BuildSystemInstruction() =>
+    private static string BuildSystemInstruction(bool hasAppliedStyleConstraint) =>
         "Return JSON only. Select video clips only from the supplied allowedSegments. " +
         "Do not invent files, assets, segment IDs, timestamps, templates, or operations. " +
+        (hasAppliedStyleConstraint
+            ? "Treat profileConstraints only as bounded style constraints and never as source content. " +
+              "When hook-builder supplies preferredSegmentIds, use the first available ID as the first clip. "
+            : string.Empty) +
         "Use every supplied allowed segment exactly once. " +
         "Use schemaVersion 1, crop Fit or CenterCrop, and integer output frame ranges. " +
         "Return exactly this shape with no null fields: " +
@@ -376,18 +380,52 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
                     segment.DurationMicroseconds,
                     new FrameRate(30, 1))
             }),
-            editingDecisions = request.EditingEvaluation?.Decisions.Select(decision => new
-            {
-                skillId = decision.SkillId,
-                version = decision.SkillVersion,
-                status = decision.Status.ToString(),
-                reasons = decision.Reasons.Select(reason => reason.Code),
-                requiredSegmentIds = decision is MultiClipDecision multiClip
-                    ? multiClip.Selections.Select(selection => selection.SegmentId.ToString())
-                    : []
-            }),
+            editingDecisions = BuildEditingDecisionData(request.EditingEvaluation),
             repairAttempt = request.RepairAttempt
         }, JsonOptions);
+
+    private static IEnumerable<IReadOnlyDictionary<string, object?>>? BuildEditingDecisionData(
+        EditingEvaluation? evaluation) =>
+        evaluation?.Decisions.Select(decision =>
+        {
+            EditingDecisionReason[] constraints = decision.Reasons
+                .Where(reason => reason.Code.StartsWith("style.", StringComparison.Ordinal)
+                    && reason.Code.EndsWith(".applied", StringComparison.Ordinal))
+                .ToArray();
+            Dictionary<string, object?> data = new(StringComparer.Ordinal)
+            {
+                ["skillId"] = decision.SkillId,
+                ["version"] = decision.SkillVersion,
+                ["status"] = decision.Status.ToString(),
+                ["reasons"] = decision.Reasons
+                    .Where(reason => !reason.Code.StartsWith("style.", StringComparison.Ordinal))
+                    .Select(reason => reason.Code),
+                ["requiredSegmentIds"] = decision is MultiClipDecision multiClip
+                    ? multiClip.Selections.Select(selection => selection.SegmentId.ToString())
+                    : []
+            };
+            if (constraints.Length > 0)
+            {
+                data["profileConstraints"] = constraints.Select(reason => new
+                {
+                    code = reason.Code,
+                    description = reason.Message
+                });
+                if (decision is HookDecision hook)
+                {
+                    data["preferredSegmentIds"] = hook.Candidates
+                        .Select(candidate => candidate.SegmentId.ToString());
+                }
+            }
+
+            return data;
+        });
+
+    private static bool HasAppliedStyleConstraint(ProviderPlanningRequest request) =>
+        request.EditingEvaluation?.Decisions.Any(decision =>
+            decision.Reasons.Any(reason =>
+                reason.Code.StartsWith("style.", StringComparison.Ordinal)
+                && reason.Code.EndsWith(".applied", StringComparison.Ordinal))) == true;
 
     private string SanitizeDiagnostic(string diagnostic)
     {

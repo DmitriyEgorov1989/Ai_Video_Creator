@@ -1,5 +1,6 @@
 using System.Collections.Immutable;
 using VideoFactory.VideoProduction.Domain.Analysis;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Timeline;
 
 namespace VideoFactory.VideoProduction.Application.Editing;
@@ -96,6 +97,20 @@ public sealed class CaptionDirectorSkill : IEditingSkill
                 []);
         }
 
+        StyleProfile? profile = context.StyleProfile;
+        StyleCategory<CaptionLayout>? layout = profile?.Captions.Layout;
+        bool trustedLayout = layout is not null
+            && StyleProfileProjection.IsTrusted(layout, CaptionLayout.Unknown);
+        if (profile is not null && layout is { Value: CaptionLayout.None } && trustedLayout)
+        {
+            return new CaptionDirectorDecision(
+                Id,
+                Version,
+                EditingDecisionStatus.Skipped,
+                [StyleProfileProjection.CategoryReason(profile, "captions.layout", layout, applied: true)],
+                []);
+        }
+
         PacingDecision? pacing = context.PreviousDecisions?.GetValueOrDefault("pacing-director") as PacingDecision;
         if ((context.Analysis is null && context.MultiSourceAnalysis is null)
             || pacing?.Status != EditingDecisionStatus.Applied)
@@ -113,18 +128,30 @@ public sealed class CaptionDirectorSkill : IEditingSkill
             .OrderBy(word => word.Output.StartFrame)
             .ToImmutableArray();
         ImmutableArray<CaptionGroup> groups = GroupWords(words, context.Style);
+        bool supportedLayout = layout?.Value == CaptionLayout.LowerThird;
+        EditingDecisionReason? profileReason = profile is null || layout is null
+            ? null
+            : StyleProfileProjection.CategoryReason(
+                profile,
+                "captions.layout",
+                layout,
+                trustedLayout && supportedLayout);
         return groups.IsEmpty
             ? new CaptionDirectorDecision(
                 Id,
                 Version,
                 EditingDecisionStatus.Unavailable,
-                [new("captions.words_missing", "No complete words map to the selected output timeline.")],
+                profileReason is null
+                    ? [new("captions.words_missing", "No complete words map to the selected output timeline.")]
+                    : [new("captions.words_missing", "No complete words map to the selected output timeline."), profileReason],
                 [])
             : new CaptionDirectorDecision(
                 Id,
                 Version,
                 EditingDecisionStatus.Applied,
-                [new("captions.word_aligned", "Caption groups preserve known words and output timing.")],
+                profileReason is null
+                    ? [new("captions.word_aligned", "Caption groups preserve known words and output timing.")]
+                    : [new("captions.word_aligned", "Caption groups preserve known words and output timing."), profileReason],
                 groups);
     }
 

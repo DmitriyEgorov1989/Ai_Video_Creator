@@ -2,6 +2,7 @@ using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using VideoFactory.VideoProduction.Application.Editing;
 using VideoFactory.VideoProduction.Application.Planning;
 using VideoFactory.VideoProduction.Domain.Editing;
 using VideoFactory.VideoProduction.Domain.Identifiers;
@@ -12,6 +13,72 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Planning;
 
 public sealed class DeepSeekEditPlanProviderTests
 {
+    [Fact]
+    public async Task SendsOnlySafeProfileConstraintsWithoutReferenceIdentity()
+    {
+        SegmentId segmentId = SegmentId.New();
+        CapturingHandler handler = new(JsonResponse(segmentId));
+        using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        DeepSeekEditPlanProvider provider = new(client, CreateOptions());
+        EditingEvaluation evaluation = new(
+        [
+            new AudioDirectorDecision(
+                "audio-director",
+                "1.0.0",
+                EditingDecisionStatus.Applied,
+                [
+                    new EditingDecisionReason(
+                        "style.audio.loudness.applied",
+                        "Style feature 'audio.loudness' was applied; value=-16, confidence=0.9, provenance=test@1.0.0."),
+                    new EditingDecisionReason(
+                        "style.audio.true-peak.skipped",
+                        $"Ignored low-confidence value from {new string('a', 64)}.")
+                ],
+                -16m,
+                -1m,
+                6,
+                6,
+                false,
+                null,
+                null),
+            new HookDecision(
+                "hook-builder",
+                "1.0.0",
+                EditingDecisionStatus.Applied,
+                [new EditingDecisionReason(
+                    "style.hook.archetype.applied",
+                    "Style feature 'hook.archetype' was applied; value=ResultFirst, confidence=0.9, provenance=test@1.0.0.")],
+                [new HookCandidate(segmentId, "reference transcript must not leave the boundary", 0.9m)])
+        ]);
+
+        await provider.CreatePlanAsync(
+            new ProviderPlanningRequest(
+                null,
+                EditTempo.Dynamic,
+                null,
+                false,
+                [new ProviderSegment(segmentId, 2_000_000)],
+                EditingEvaluation: evaluation),
+            CancellationToken.None);
+
+        using JsonDocument request = JsonDocument.Parse(handler.Body);
+        string userContent = request.RootElement.GetProperty("messages")[1].GetProperty("content").GetString()!;
+        using JsonDocument userData = JsonDocument.Parse(userContent);
+        JsonElement constraint = userData.RootElement
+            .GetProperty("editingDecisions")[0]
+            .GetProperty("profileConstraints")[0];
+        Assert.Equal("style.audio.loudness.applied", constraint.GetProperty("code").GetString());
+        Assert.Contains("provenance=test@1.0.0", constraint.GetProperty("description").GetString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(new string('a', 64), userContent, StringComparison.Ordinal);
+        Assert.DoesNotContain("style.audio.true-peak.skipped", userContent, StringComparison.Ordinal);
+        Assert.DoesNotContain("reference transcript", userContent, StringComparison.Ordinal);
+        Assert.Equal(segmentId.ToString(), userData.RootElement
+            .GetProperty("editingDecisions")[1]
+            .GetProperty("preferredSegmentIds")[0]
+            .GetString());
+        Assert.Equal(segmentId.ToString(), userData.RootElement.GetProperty("allowedSegments")[0].GetProperty("id").GetString());
+    }
+
     [Fact]
     public async Task MapsStructuredResponseAndSendsOnlyPlanningData()
     {

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 
 namespace VideoFactory.VideoProduction.Application.Editing;
 
@@ -64,16 +65,41 @@ public sealed class AudioDirectorSkill : IEditingSkill
                 MusicAssetId: null,
                 Ducking: null);
         }
-        ImmutableArray<EditingDecisionReason> reasons = musicKnown
-            ? [new("audio.known_music_ducking", "Ducking references a known music asset.")]
-            : [new("audio.speech_only", "Speech normalization is used without unverified music.")];
+        ImmutableArray<EditingDecisionReason>.Builder reasons = ImmutableArray.CreateBuilder<EditingDecisionReason>();
+        reasons.Add(musicKnown
+            ? new("audio.known_music_ducking", "Ducking references a known music asset.")
+            : new("audio.speech_only", "Speech normalization is used without unverified music."));
+        StyleProfile? profile = context.StyleProfile;
+        decimal? loudness = profile is null
+            ? null
+            : StyleProfileProjection.TrustedValue(profile.Audio.TargetLoudnessLufs);
+        decimal? truePeak = profile is null
+            ? null
+            : StyleProfileProjection.TrustedValue(profile.Audio.MaximumTruePeakDbtp);
+        if (profile is not null)
+        {
+            reasons.Add(StyleProfileProjection.MetricReason(
+                profile,
+                "audio.loudness",
+                profile.Audio.TargetLoudnessLufs,
+                loudness is not null));
+            reasons.Add(StyleProfileProjection.MetricReason(
+                profile,
+                "audio.true-peak",
+                profile.Audio.MaximumTruePeakDbtp,
+                truePeak is not null));
+        }
         return new AudioDirectorDecision(
             Id,
             Version,
             EditingDecisionStatus.Applied,
-            reasons,
-            TargetLoudnessLufs: -16m,
-            TruePeakDbtp: -1m,
+            reasons.ToImmutable(),
+            TargetLoudnessLufs: loudness is decimal loudnessValue
+                ? Math.Clamp(loudnessValue, -24m, -12m)
+                : -16m,
+            TruePeakDbtp: truePeak is decimal truePeakValue
+                ? Math.Clamp(truePeakValue, -3m, -1m)
+                : -1m,
             FadeInFrames: context.Style?.FadeFrames ?? 6,
             FadeOutFrames: context.Style?.FadeFrames ?? 6,
             Denoise: context.Style?.Denoise ?? false,

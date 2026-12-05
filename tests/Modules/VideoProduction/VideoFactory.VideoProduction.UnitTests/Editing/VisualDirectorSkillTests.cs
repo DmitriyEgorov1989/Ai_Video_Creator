@@ -1,5 +1,6 @@
 using VideoFactory.VideoProduction.Application.Editing;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Timeline;
 using VideoFactory.VideoProduction.UnitTests.Fixtures;
 
@@ -7,6 +8,36 @@ namespace VideoFactory.VideoProduction.UnitTests.Editing;
 
 public sealed class VisualDirectorSkillTests
 {
+    [Fact]
+    public void TrustedProfileClampsZoomAndUsesHardCutsWithPaletteAudit()
+    {
+        ValidPlanFixture fixture = ValidPlanFixture.Create();
+        PacingDecision pacing = new(
+            "pacing-director", "1.0.0", EditingDecisionStatus.Applied, [],
+            [
+                new PacingShot(fixture.Analysis.AllowedSegments[0].Id, new OutputRange(0, 30), true, false),
+                new PacingShot(fixture.Analysis.AllowedSegments[1].Id, new OutputRange(30, 60), false, false)
+            ],
+            1m / 60m);
+
+        VisualDirectorDecision decision = Assert.IsType<VisualDirectorDecision>(
+            new VisualDirectorSkill().Evaluate(new EditingContext(
+                fixture.Analysis,
+                new ProductionSettings(null, false, false),
+                PreviousDecisions: new Dictionary<string, EditingDecision> { [pacing.SkillId] = pacing },
+                StyleProfile: StyleProfileFixture.Create(
+                    motion: new StyleCategory<MotionLevel>(MotionLevel.High, 0.9m),
+                    palette: new StyleCategory<PaletteStyle>(PaletteStyle.Warm, 0.8m),
+                    transition: new StyleCategory<TransitionKind>(TransitionKind.Cut, 0.9m)))));
+
+        VisualEffectInstruction zoom = Assert.Single(
+            decision.Effects,
+            effect => effect.Kind == VisualEffectKind.DynamicZoom);
+        Assert.Equal(0.2m, zoom.Strength);
+        Assert.DoesNotContain(decision.Effects, effect => effect.Kind == VisualEffectKind.VisualTransition);
+        Assert.Contains(decision.Reasons, reason => reason.Code == "style.visual.palette.applied");
+    }
+
     [Fact]
     public void KeepsZoomAndNonOverlappingTransitionsWhenCaptionsAreUnavailable()
     {
