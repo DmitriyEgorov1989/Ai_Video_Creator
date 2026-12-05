@@ -610,6 +610,108 @@ public sealed class EditPlanPlannerTests
     }
 
     [Fact]
+    public async Task StyleProfileSnapshotIsProjectedIntoCreatedRevision()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        StyleProfile profile = CreateStyleProfile(
+            PaletteStyle.Warm,
+            CaptionLayout.Center,
+            TransitionKind.Dissolve,
+            MotionLevel.High,
+            confidenceFraction: 0.9m);
+        fixture.Request = fixture.Request with { StyleProfile = profile };
+
+        PlanningResult.Created created = Assert.IsType<PlanningResult.Created>(
+            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        PinnedStyleProfileProjection projection = Assert.IsType<PinnedStyleProfileProjection>(
+            created.Revision.Presentation?.StyleProfile);
+        Assert.Equal(profile.Id, projection.Id);
+        Assert.Equal(profile.RevisionId, projection.RevisionId);
+        Assert.Equal(profile.Fingerprint, projection.Fingerprint);
+        Assert.Equal(profile.Provenance, projection.Provenance);
+        Assert.Equal(PaletteStyle.Warm, projection.Palette);
+        Assert.Equal(CaptionLayout.Center, projection.CaptionLayout);
+        Assert.Equal(CaptionPreset.Emphasis, projection.CaptionPreset);
+        Assert.Equal(TransitionKind.Dissolve, projection.TransitionKind);
+        Assert.Equal(created.Revision.Presentation!.Style.FadeFrames, projection.TransitionDurationFrames);
+        Assert.Equal(0.2m, projection.ZoomAmount);
+    }
+
+    [Fact]
+    public async Task UntrustedStyleProfileCategoriesUseSafeCurrentFallbacks()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        StyleProfile profile = CreateStyleProfile(
+            PaletteStyle.Vibrant,
+            CaptionLayout.FullFrame,
+            TransitionKind.Wipe,
+            MotionLevel.High,
+            confidenceFraction: 0.49m);
+        fixture.Request = fixture.Request with { StyleProfile = profile };
+
+        PlanningResult.Created created = Assert.IsType<PlanningResult.Created>(
+            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        PinnedStyleProfileProjection projection = Assert.IsType<PinnedStyleProfileProjection>(
+            created.Revision.Presentation?.StyleProfile);
+        Assert.Equal(PaletteStyle.Neutral, projection.Palette);
+        Assert.Equal(CaptionLayout.LowerThird, projection.CaptionLayout);
+        Assert.Equal(CaptionPreset.Emphasis, projection.CaptionPreset);
+        Assert.Equal(TransitionKind.Cut, projection.TransitionKind);
+        Assert.Equal(0, projection.TransitionDurationFrames);
+        Assert.Equal(created.Revision.Presentation!.Style.ZoomStrength, projection.ZoomAmount);
+    }
+
+    [Fact]
+    public void DisabledCaptionsOverrideUnknownProfileLayoutWithNonePreset()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        StyleProfile profile = CreateStyleProfile();
+        ReelsStyleConfiguration style = new ReelsProfileCatalog().Resolve(ReelsStyle.Auto, fixture.Analysis);
+
+        PinnedStyleProfileProjection projection = PinnedStyleProfileProjection.Create(
+            profile,
+            captionsEnabled: false,
+            style);
+
+        Assert.Equal(CaptionLayout.None, projection.CaptionLayout);
+        Assert.Equal(CaptionPreset.None, projection.CaptionPreset);
+    }
+
+    [Fact]
+    public void StyleProfileProjectionChangesRevisionIdentity()
+    {
+        EditPlan plan = ValidPlanFixture.Create().Plan;
+        StyleProfile firstProfile = CreateStyleProfile(
+            PaletteStyle.Warm,
+            CaptionLayout.LowerThird,
+            TransitionKind.Cut,
+            MotionLevel.Low,
+            1m);
+        StyleProfile secondProfile = CreateStyleProfile(
+            PaletteStyle.Cool,
+            CaptionLayout.LowerThird,
+            TransitionKind.Cut,
+            MotionLevel.Low,
+            1m);
+        ReelsStyleConfiguration style = new ReelsProfileCatalog().Resolve(ReelsStyle.Auto, ValidPlanFixture.Create().Analysis);
+        ReelsPresentationPlan first = new(style, null, null, null, null,
+            PinnedStyleProfileProjection.Create(firstProfile, captionsEnabled: true, style));
+        ReelsPresentationPlan second = first with
+        {
+            StyleProfile = PinnedStyleProfileProjection.Create(secondProfile, captionsEnabled: true, style)
+        };
+
+        Assert.NotEqual(
+            EditPlanRevisionIdentity.CalculateHash(plan, first, null),
+            EditPlanRevisionIdentity.CalculateHash(plan, second, null));
+        Assert.NotEqual(
+            EditPlanRevisionIdentity.CalculateRevisionId(plan, first, null),
+            EditPlanRevisionIdentity.CalculateRevisionId(plan, second, null));
+    }
+
+    [Fact]
     public async Task PreviousPaidAttemptCountsAgainstRetryBudget()
     {
         PlanningFixture fixture = PlanningFixture.Create();
@@ -848,7 +950,12 @@ public sealed class EditPlanPlannerTests
         }
     }
 
-    private static StyleProfile CreateStyleProfile() => new(
+    private static StyleProfile CreateStyleProfile(
+        PaletteStyle palette = PaletteStyle.Unknown,
+        CaptionLayout captions = CaptionLayout.Unknown,
+        TransitionKind transition = TransitionKind.Unknown,
+        MotionLevel motion = MotionLevel.Unknown,
+        decimal confidenceFraction = 0m) => new(
         StyleProfileId.New(),
         StyleProfileRevisionId.New(),
         new PacingStyleProfile(
@@ -861,12 +968,12 @@ public sealed class EditPlanPlannerTests
             StyleMetric.Unknown()),
         new SpeechStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown(), StyleMetric.Unknown()),
         new VisualStyleProfile(
-            new StyleCategory<MotionLevel>(MotionLevel.Unknown, 0m),
+            new StyleCategory<MotionLevel>(motion, confidenceFraction),
             new StyleCategory<ExposureStyle>(ExposureStyle.Unknown, 0m),
-            new StyleCategory<PaletteStyle>(PaletteStyle.Unknown, 0m),
+            new StyleCategory<PaletteStyle>(palette, confidenceFraction),
             new StyleCategory<VisualHookKind>(VisualHookKind.Unknown, 0m)),
-        new CaptionStyleProfile(new StyleCategory<CaptionLayout>(CaptionLayout.Unknown, 0m)),
-        new TransitionStyleProfile(new StyleCategory<TransitionKind>(TransitionKind.Unknown, 0m)),
+        new CaptionStyleProfile(new StyleCategory<CaptionLayout>(captions, confidenceFraction)),
+        new TransitionStyleProfile(new StyleCategory<TransitionKind>(transition, confidenceFraction)),
         new AudioStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown()),
         [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))]);
 

@@ -13,6 +13,7 @@ using VideoFactory.VideoProduction.Domain.Editing;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
 using VideoFactory.VideoProduction.Domain.Media;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Templates;
 using VideoFactory.VideoProduction.Domain.Timeline;
 using VideoFactory.VideoProduction.Infrastructure.Rendering;
@@ -23,14 +24,16 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Rendering;
 public sealed class RenderingStageExecutorTests
 {
     [Theory]
-    [InlineData(false, false, false)]
-    [InlineData(true, false, false)]
-    [InlineData(false, true, false)]
-    [InlineData(false, false, true)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, false, false)]
+    [InlineData(false, true, false, false)]
+    [InlineData(false, false, true, false)]
+    [InlineData(false, false, true, true)]
     public async Task SendsPersistedReelsPresentationWithVerifiedSourceSpecificAssetsToRenderHost(
         bool multiSource,
         bool corruptMaster,
-        bool fullAudit)
+        bool fullAudit,
+        bool styleProfile)
     {
         string root = Path.Combine(Path.GetTempPath(), $"render-mapping-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
@@ -123,7 +126,20 @@ public sealed class RenderingStageExecutorTests
                     [new ReframeTrack(segmentId, ReframeFallback.Center, [new ReframeKeyframe(0, 0.25m, 0.5m, 1.1m)])]),
                 new AudioDirectorDecision(
                     "audio-director", "1.0.0", EditingDecisionStatus.Applied, [],
-                    -18m, -2m, 6, 6, true, null, null));
+                    -18m, -2m, 6, 6, true, null, null),
+                styleProfile
+                    ? new PinnedStyleProfileProjection(
+                        new StyleProfileId(new Guid("11111111-1111-1111-1111-111111111111")),
+                        new StyleProfileRevisionId(new Guid("22222222-2222-2222-2222-222222222222")),
+                        new string('a', 64),
+                        [new StyleProfileProvenance("test-analyzer", "1.0.0", new string('b', 64))],
+                        PaletteStyle.Warm,
+                        CaptionLayout.LowerThird,
+                        CaptionPreset.Emphasis,
+                        TransitionKind.Dissolve,
+                        6,
+                        0.1m)
+                    : null);
             EditPlanAudit? audit = fullAudit
                 ? new EditPlanAudit(1,
                 [
@@ -192,7 +208,7 @@ public sealed class RenderingStageExecutorTests
             using JsonDocument request = JsonDocument.Parse(Assert.IsType<string>(host.RequestJson));
             JsonElement serializedPlan = request.RootElement.GetProperty("plan");
             Assert.Equal(multiSource || fullAudit ? 2 : 1, request.RootElement.GetProperty("schemaVersion").GetInt32());
-            Assert.Equal(fullAudit ? 4 : multiSource ? 3 : 2, serializedPlan.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(styleProfile ? 5 : fullAudit ? 4 : multiSource ? 3 : 2, serializedPlan.GetProperty("schemaVersion").GetInt32());
             if (fullAudit)
             {
                 JsonElement skills = serializedPlan.GetProperty("skills");
@@ -201,6 +217,20 @@ public sealed class RenderingStageExecutorTests
                     skill.GetProperty("id").GetString() == "speech-tightening"
                     && skill.GetProperty("status").GetString() == "unavailable"
                     && skill.GetProperty("reasons").GetArrayLength() == 1);
+            }
+            if (styleProfile)
+            {
+                JsonElement serializedProfile = serializedPlan.GetProperty("styleProfile");
+                Assert.Equal("11111111111111111111111111111111", serializedProfile.GetProperty("id").GetString());
+                Assert.Equal(new string('a', 64), serializedProfile.GetProperty("fingerprint").GetString());
+                Assert.Equal("test-analyzer", serializedProfile.GetProperty("provenance")[0].GetProperty("analyzerId").GetString());
+                JsonElement stylePresentation = serializedPlan.GetProperty("presentation");
+                Assert.Equal("Warm", stylePresentation.GetProperty("palette").GetString());
+                Assert.Equal("LowerThird", stylePresentation.GetProperty("captions").GetProperty("layout").GetString());
+                Assert.Equal("emphasis", stylePresentation.GetProperty("captions").GetProperty("preset").GetString());
+                Assert.Equal("Dissolve", stylePresentation.GetProperty("transition").GetProperty("kind").GetString());
+                Assert.Equal(6, stylePresentation.GetProperty("transition").GetProperty("durationFrames").GetInt32());
+                Assert.Equal(0.1m, stylePresentation.GetProperty("zoom").GetProperty("amount").GetDecimal());
             }
             Assert.Equal("instagram-reels", serializedPlan.GetProperty("profile").GetString());
             Assert.Equal("dynamic-viral", serializedPlan.GetProperty("style").GetProperty("resolved").GetString());

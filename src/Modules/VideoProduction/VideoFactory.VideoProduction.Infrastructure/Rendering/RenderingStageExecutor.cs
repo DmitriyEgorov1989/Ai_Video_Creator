@@ -419,7 +419,9 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
         OutputEncodingProfile encodingProfile)
     {
         EditPlan plan = revision.Plan;
-        object serializedPlan = revision.Presentation is not null && revision.Audit is not null
+        object serializedPlan = revision.Presentation?.StyleProfile is not null && revision.Audit is not null
+            ? BuildV5Plan(plan, revision.Presentation, revision.Audit, renderSources)
+            : revision.Presentation is not null && revision.Audit is not null
             ? BuildV4Plan(plan, revision.Presentation, revision.Audit, renderSources)
             : revision.Presentation is null
             ? BuildV1Plan(plan)
@@ -530,6 +532,46 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
                 reasons = skill.Reasons.Select(reason => new { code = reason.Code, message = reason.Message })
             }),
             JsonOptions);
+        return document;
+    }
+
+    private static JsonNode BuildV5Plan(
+        EditPlan plan,
+        ReelsPresentationPlan presentation,
+        EditPlanAudit audit,
+        IReadOnlyDictionary<ArtifactId, RenderSource> renderSources)
+    {
+        PinnedStyleProfileProjection profile = presentation.StyleProfile
+            ?? throw new InvalidOperationException("Edit Plan V5 requires a pinned style profile projection.");
+        JsonObject document = BuildV4Plan(plan, presentation, audit, renderSources).AsObject();
+        document["schemaVersion"] = 5;
+        document["styleProfile"] = JsonSerializer.SerializeToNode(new
+        {
+            id = profile.Id.ToString(),
+            revisionId = profile.RevisionId.ToString(),
+            profile.Fingerprint,
+            provenance = profile.Provenance.Select(item => new
+            {
+                item.AnalyzerId,
+                item.AnalyzerVersion,
+                item.ReferenceSha256
+            })
+        }, JsonOptions);
+        document["presentation"] = JsonSerializer.SerializeToNode(new
+        {
+            palette = profile.Palette.ToString(),
+            captions = new
+            {
+                layout = profile.CaptionLayout.ToString(),
+                preset = profile.CaptionPreset.ToString().ToLowerInvariant()
+            },
+            transition = new
+            {
+                kind = profile.TransitionKind.ToString(),
+                durationFrames = profile.TransitionDurationFrames
+            },
+            zoom = new { amount = profile.ZoomAmount }
+        }, JsonOptions);
         return document;
     }
 

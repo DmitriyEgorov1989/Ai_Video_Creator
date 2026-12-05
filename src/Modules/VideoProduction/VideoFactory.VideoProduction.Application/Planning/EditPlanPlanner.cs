@@ -130,7 +130,15 @@ public sealed class EditPlanPlanner
                 new("smart-reframe", true),
                 new("audio-director", true)
             ]));
-        ReelsPresentationPlan presentation = ReelsPresentationPlan.FromEvaluation(style, editingEvaluation);
+        ReelsPresentationPlan presentation = ReelsPresentationPlan.FromEvaluation(style, editingEvaluation) with
+        {
+            StyleProfile = request.StyleProfile is null
+                ? null
+                : PinnedStyleProfileProjection.Create(
+                    request.StyleProfile,
+                    request.Settings.CaptionsEnabled,
+                    style)
+        };
         EditPlanAudit audit = EditPlanAudit.FromEvaluation(editingEvaluation);
         ProviderPlanningRequest providerRequest = CreateProviderRequest(request, editingEvaluation);
         PlanningCostLedger ledger = await attemptStore.GetLedgerAsync(

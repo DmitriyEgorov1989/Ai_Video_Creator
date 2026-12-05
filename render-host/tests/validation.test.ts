@@ -125,6 +125,28 @@ test("accepts Edit Plan V4 only with the complete skill audit", () => {
   assert.ok(validateRenderRequest(request).some((item) => item.code === "skill_missing"));
 });
 
+test("accepts Edit Plan V5 with bounded style presentation", async () => {
+  const request = validRenderV2Request();
+  request.plan = JSON.parse(await readFile(resolve(process.cwd(), "../contracts/fixtures/edit-plan.v5.valid.json"), "utf8"));
+  (request.assets as unknown[]).pop();
+
+  assert.deepEqual(validateRenderRequest(request), []);
+});
+
+test("rejects unknown V5 transitions and arbitrary CSS", async () => {
+  const request = validRenderV2Request();
+  const plan = JSON.parse(await readFile(resolve(process.cwd(), "../contracts/fixtures/edit-plan.v5.valid.json"), "utf8"));
+  request.plan = plan;
+  (request.assets as unknown[]).pop();
+
+  plan.presentation.transition.kind = "Spin";
+  assert.ok(validateRenderRequest(request).some((item) => item.path === "plan.presentation.transition.kind"));
+
+  plan.presentation.transition.kind = "Cut";
+  plan.presentation.css = "body { display: none; }";
+  assert.ok(validateRenderRequest(request).some((item) => item.code === "property_unknown"));
+});
+
 test("rejects V2 assets without videoPath and request-plan version mismatches", () => {
   const request = validRenderV2Request();
   const assets = request.assets as Array<Record<string, unknown>>;

@@ -26,7 +26,7 @@ public static class EditPlanContractDispatcher
         "visual-director", "smart-reframe", "audio-director"
     };
 
-    /// <summary>Проверяет JSON-документ V1, V2, V3 или V4.</summary>
+    /// <summary>Проверяет JSON-документ V1, V2, V3, V4 или V5.</summary>
     /// <param name="document">JSON-документ монтажного плана; не может быть <see langword="null"/>.</param>
     /// <returns>Результат dispatch с диагностикой ошибок.</returns>
     public static EditPlanContractDispatch Dispatch(JsonElement document)
@@ -49,6 +49,7 @@ public static class EditPlanContractDispatcher
             2 => ValidateV2(document),
             3 => ValidateV3(document),
             4 => ValidateV4(document),
+            5 => ValidateV5(document),
             _ => new(schemaVersion, EditPlanContractStatus.UnsupportedVersion,
                 [new ValidationIssue("plan.schema_version_unsupported", "schemaVersion", "Unsupported edit plan schema version.")])
         };
@@ -356,6 +357,116 @@ public static class EditPlanContractDispatcher
         foreach (string missing in V4SkillIds.Except(found, StringComparer.Ordinal))
             issues.Add(new ValidationIssue("skill.missing", "skills", $"Skill audit is missing '{missing}'."));
     }
+
+    private static EditPlanContractDispatch ValidateV5(JsonElement document)
+    {
+        List<ValidationIssue> issues = [.. ValidateV4(document).Issues];
+        ValidateV5StyleProfile(document, issues);
+        ValidateV5Presentation(document, issues);
+        return new(5, issues.Count == 0 ? EditPlanContractStatus.Accepted : EditPlanContractStatus.Invalid, issues);
+    }
+
+    private static void ValidateV5StyleProfile(JsonElement document, List<ValidationIssue> issues)
+    {
+        if (!document.TryGetProperty("styleProfile", out JsonElement profile)
+            || profile.ValueKind != JsonValueKind.Object)
+        {
+            issues.Add(new ValidationIssue("style_profile.required", "styleProfile", "A pinned style profile is required."));
+            return;
+        }
+
+        ValidateGuidN(profile, "id", "styleProfile.id", issues);
+        ValidateGuidN(profile, "revisionId", "styleProfile.revisionId", issues);
+        if (!profile.TryGetProperty("fingerprint", out JsonElement fingerprint)
+            || fingerprint.ValueKind != JsonValueKind.String
+            || !IsLowerHex(fingerprint.GetString(), 64))
+            issues.Add(new ValidationIssue("style_profile.fingerprint_invalid", "styleProfile.fingerprint", "Fingerprint must be a lowercase SHA-256."));
+
+        if (!profile.TryGetProperty("provenance", out JsonElement provenance)
+            || provenance.ValueKind != JsonValueKind.Array
+            || provenance.GetArrayLength() == 0)
+        {
+            issues.Add(new ValidationIssue("style_profile.provenance_invalid", "styleProfile.provenance", "At least one provenance entry is required."));
+            return;
+        }
+
+        foreach (JsonElement entry in provenance.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object
+                || !HasSafeToken(entry, "analyzerId")
+                || !HasSafeToken(entry, "analyzerVersion")
+                || !entry.TryGetProperty("referenceSha256", out JsonElement referenceHash)
+                || referenceHash.ValueKind != JsonValueKind.String
+                || !IsLowerHex(referenceHash.GetString(), 64))
+                issues.Add(new ValidationIssue("style_profile.provenance_invalid", "styleProfile.provenance", "Provenance must contain safe analyzer identity and reference SHA-256."));
+        }
+    }
+
+    private static void ValidateV5Presentation(JsonElement document, List<ValidationIssue> issues)
+    {
+        if (!document.TryGetProperty("presentation", out JsonElement presentation)
+            || presentation.ValueKind != JsonValueKind.Object)
+        {
+            issues.Add(new ValidationIssue("style_profile.presentation_required", "presentation", "Style presentation is required."));
+            return;
+        }
+
+        if (!HasKnownString(presentation, "palette", "Neutral", "Warm", "Cool", "Vibrant", "Muted"))
+            issues.Add(new ValidationIssue("style_profile.palette_invalid", "presentation.palette", "Presentation palette is invalid."));
+        if (!presentation.TryGetProperty("captions", out JsonElement captions)
+            || captions.ValueKind != JsonValueKind.Object
+            || !HasKnownString(captions, "layout", "None", "LowerThird", "Center", "FullFrame")
+            || !HasKnownString(captions, "preset", "none", "minimal", "emphasis"))
+            issues.Add(new ValidationIssue("style_profile.captions_invalid", "presentation.captions", "Caption layout and preset are invalid."));
+        if (!presentation.TryGetProperty("transition", out JsonElement transition)
+            || transition.ValueKind != JsonValueKind.Object
+            || !HasKnownString(transition, "kind", "Cut", "Dissolve", "Fade", "Wipe"))
+            issues.Add(new ValidationIssue("style_profile.transition_invalid", "presentation.transition", "Transition kind is invalid."));
+        if (transition.ValueKind != JsonValueKind.Object
+            || !transition.TryGetProperty("durationFrames", out JsonElement duration)
+            || duration.ValueKind != JsonValueKind.Number
+            || !duration.TryGetInt32(out int durationFrames)
+            || durationFrames < 0)
+            issues.Add(new ValidationIssue("style_profile.transition_duration_invalid", "presentation.transition.durationFrames", "Transition duration must be a non-negative integer."));
+        if (!presentation.TryGetProperty("zoom", out JsonElement zoom)
+            || zoom.ValueKind != JsonValueKind.Object
+            || !zoom.TryGetProperty("amount", out JsonElement amount)
+            || amount.ValueKind != JsonValueKind.Number
+            || !amount.TryGetDecimal(out decimal zoomAmount)
+            || zoomAmount is < 0m or > 0.25m)
+            issues.Add(new ValidationIssue("style_profile.zoom_invalid", "presentation.zoom.amount", "Zoom amount must be between 0 and 0.25."));
+    }
+
+    private static void ValidateGuidN(
+        JsonElement value,
+        string property,
+        string path,
+        List<ValidationIssue> issues)
+    {
+        if (!value.TryGetProperty(property, out JsonElement id)
+            || id.ValueKind != JsonValueKind.String
+            || id.GetString() is not string text
+            || !IsLowerHex(text, 32)
+            || text.All(character => character == '0')
+            || !Guid.TryParseExact(text, "N", out _))
+            issues.Add(new ValidationIssue("style_profile.identity_invalid", path, "Style profile identity must be a non-empty lowercase GUID in N format."));
+    }
+
+    private static bool HasSafeToken(JsonElement value, string property) =>
+        value.TryGetProperty(property, out JsonElement item)
+        && item.ValueKind == JsonValueKind.String
+        && item.GetString() is string text
+        && text.Length is > 0 and <= 128
+        && IsAsciiLetterOrDigit(text[0])
+        && text.All(character => IsAsciiLetterOrDigit(character) || character is '.' or '_' or '+' or '-');
+
+    private static bool IsAsciiLetterOrDigit(char value) =>
+        value is (>= 'a' and <= 'z') or (>= 'A' and <= 'Z') or (>= '0' and <= '9');
+
+    private static bool IsLowerHex(string? value, int length) =>
+        value is not null
+        && value.Length == length
+        && value.All(character => character is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
 
     private static void ValidateCaptions(JsonElement captions, int duration, List<ValidationIssue> issues)
     {

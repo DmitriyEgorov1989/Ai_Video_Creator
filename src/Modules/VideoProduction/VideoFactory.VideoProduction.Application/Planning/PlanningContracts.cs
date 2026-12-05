@@ -404,12 +404,14 @@ public interface IPlanningAttemptStore
 /// <param name="Visuals">Решение Visual Director или <see langword="null"/>.</param>
 /// <param name="Reframe">Решение Smart Reframe или <see langword="null"/>.</param>
 /// <param name="Audio">Решение Audio Director или <see langword="null"/>.</param>
+/// <param name="StyleProfile">Неизменяемая проекция закреплённого профиля или <see langword="null"/>, если профиль не был выбран.</param>
 public sealed record ReelsPresentationPlan(
     ReelsStyleConfiguration Style,
     CaptionDirectorDecision? Captions,
     VisualDirectorDecision? Visuals,
     SmartReframeDecision? Reframe,
-    AudioDirectorDecision? Audio)
+    AudioDirectorDecision? Audio,
+    PinnedStyleProfileProjection? StyleProfile = null)
 {
     /// <summary>Создаёт presentation из результатов единого skill engine.</summary>
     /// <param name="style">Разрешённые параметры style.</param>
@@ -428,6 +430,76 @@ public sealed record ReelsPresentationPlan(
             evaluation.Decisions.OfType<SmartReframeDecision>().SingleOrDefault(),
             evaluation.Decisions.OfType<AudioDirectorDecision>()
                 .SingleOrDefault(decision => decision.Status == EditingDecisionStatus.Applied));
+    }
+}
+
+/// <summary>Неизменяемая проекция закреплённой ревизии Style Profile для Edit Plan V5.</summary>
+/// <param name="Id">Идентификатор профиля.</param>
+/// <param name="RevisionId">Идентификатор закреплённой ревизии профиля.</param>
+/// <param name="Fingerprint">SHA-256 полного профиля в lowercase hex.</param>
+/// <param name="Provenance">Полное непустое происхождение профиля; элементы <see langword="null"/> недопустимы.</param>
+/// <param name="Palette">Безопасная палитра без значения <see cref="PaletteStyle.Unknown"/>.</param>
+/// <param name="CaptionLayout">Безопасное расположение субтитров без значения <see cref="CaptionLayout.Unknown"/>.</param>
+/// <param name="CaptionPreset">Закрытый preset субтитров.</param>
+/// <param name="TransitionKind">Безопасный вид перехода без значения <see cref="TransitionKind.Unknown"/>.</param>
+/// <param name="TransitionDurationFrames">Длительность перехода в кадрах, не меньше нуля.</param>
+/// <param name="ZoomAmount">Интенсивность zoom от <c>0</c> до <c>0.25</c>.</param>
+public sealed record PinnedStyleProfileProjection(
+    StyleProfileId Id,
+    StyleProfileRevisionId RevisionId,
+    string Fingerprint,
+    ImmutableArray<StyleProfileProvenance> Provenance,
+    PaletteStyle Palette,
+    CaptionLayout CaptionLayout,
+    CaptionPreset CaptionPreset,
+    TransitionKind TransitionKind,
+    int TransitionDurationFrames,
+    decimal ZoomAmount)
+{
+    /// <summary>Создаёт безопасную проекцию только из закреплённого профиля и текущих presentation defaults.</summary>
+    /// <param name="profile">Закреплённая ревизия профиля; <see langword="null"/> недопустим.</param>
+    /// <param name="captionsEnabled">Признак включённых субтитров в настройках задания.</param>
+    /// <param name="style">Текущие безопасные presentation defaults; <see langword="null"/> недопустим.</param>
+    /// <returns>Неизменяемый snapshot без непроверенных категорий.</returns>
+    public static PinnedStyleProfileProjection Create(
+        StyleProfile profile,
+        bool captionsEnabled,
+        ReelsStyleConfiguration style)
+    {
+        ArgumentNullException.ThrowIfNull(profile);
+        ArgumentNullException.ThrowIfNull(style);
+
+        bool trustedPalette = StyleProfileProjection.IsTrusted(profile.Visual.Palette, PaletteStyle.Unknown);
+        bool trustedCaptions = StyleProfileProjection.IsTrusted(profile.Captions.Layout, CaptionLayout.Unknown);
+        bool trustedTransition = StyleProfileProjection.IsTrusted(profile.Transitions.DominantKind, TransitionKind.Unknown);
+        bool trustedMotion = StyleProfileProjection.IsTrusted(profile.Visual.Motion, MotionLevel.Unknown);
+        CaptionLayout layout = captionsEnabled
+            ? trustedCaptions ? profile.Captions.Layout.Value : CaptionLayout.LowerThird
+            : CaptionLayout.None;
+        TransitionKind transition = trustedTransition
+            ? profile.Transitions.DominantKind.Value
+            : TransitionKind.Cut;
+        decimal zoom = trustedMotion
+            ? profile.Visual.Motion.Value switch
+            {
+                MotionLevel.Low => 0.04m,
+                MotionLevel.Medium => 0.1m,
+                MotionLevel.High => 0.2m,
+                _ => style.ZoomStrength
+            }
+            : style.ZoomStrength;
+
+        return new(
+            profile.Id,
+            profile.RevisionId,
+            profile.Fingerprint,
+            profile.Provenance,
+            trustedPalette ? profile.Visual.Palette.Value : PaletteStyle.Neutral,
+            layout,
+            layout == CaptionLayout.None ? CaptionPreset.None : CaptionPreset.Emphasis,
+            transition,
+            transition == TransitionKind.Cut ? 0 : style.FadeFrames,
+            Math.Clamp(zoom, 0m, 0.25m));
     }
 }
 

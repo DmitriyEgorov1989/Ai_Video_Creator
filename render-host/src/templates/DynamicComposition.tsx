@@ -1,15 +1,20 @@
 import React from "react";
 import { AbsoluteFill, Audio, interpolate, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
-import type { Caption, EditPlan, EditPlanV2, EditPlanV3, EditPlanV4, OutputRange, RenderRequest, SourceMapping, SourceTimeRange } from "../contracts.js";
+import type { Caption, EditPlan, EditPlanV2, EditPlanV3, EditPlanV4, EditPlanV5, OutputRange, RenderRequest, SourceMapping, SourceTimeRange } from "../contracts.js";
+import { captionPresentation, paletteTokens, presentationZoomScale, transitionPresentation } from "./presentation.js";
 
 type V1Clip = EditPlan["video"]["clips"][number];
 type V2Clip = EditPlanV2["video"]["clips"][number];
-type ModernPlan = EditPlanV2 | EditPlanV3 | EditPlanV4;
+type ModernPlan = EditPlanV2 | EditPlanV3 | EditPlanV4 | EditPlanV5;
 type V2CaptionWord = EditPlanV2["captions"]["words"][number];
 type V2CaptionGroup = NonNullable<EditPlanV2["captions"]["groups"]>[number];
 
 function isModern(plan: EditPlan | ModernPlan): plan is ModernPlan {
-  return plan.schemaVersion === 2 || plan.schemaVersion === 3 || plan.schemaVersion === 4;
+  return plan.schemaVersion === 2 || plan.schemaVersion === 3 || plan.schemaVersion === 4 || plan.schemaVersion === 5;
+}
+
+function isV5(plan: EditPlan | ModernPlan): plan is EditPlanV5 {
+  return plan.schemaVersion === 5;
 }
 
 function isCaptionGroup(caption: Caption | V2CaptionWord | V2CaptionGroup): caption is V2CaptionGroup {
@@ -48,7 +53,8 @@ function clipStyle(clip: V1Clip | V2Clip, width: number, height: number, frame: 
   const effectProgress = zoomEffect?.output
     ? (frame - zoomEffect.output.startFrame) / Math.max(1, zoomEffect.output.endFrame - zoomEffect.output.startFrame - 1)
     : 0;
-  const zoom = crop.zoom * (1 + (zoomEffect?.parameters.amount ?? 0) * effectProgress);
+  const cropZoom = crop.zoom * (1 + (zoomEffect?.parameters.amount ?? 0) * effectProgress);
+  const zoom = isV5(plan) ? presentationZoomScale(cropZoom, plan.presentation.zoom.amount) : cropZoom;
   return {
     width,
     height,
@@ -85,7 +91,7 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
   const frame = useCurrentFrame();
   const { width, height, fps } = useVideoConfig();
   const clip = plan.video.clips.find((item) => frame >= item.output.startFrame && frame < item.output.endFrame) as V1Clip | V2Clip | undefined;
-  const request = { plan, assets, schemaVersion: plan.schemaVersion === 3 || plan.schemaVersion === 4 ? 2 : 1 } as RenderRequest;
+  const request = { plan, assets, schemaVersion: plan.schemaVersion === 3 || plan.schemaVersion === 4 || plan.schemaVersion === 5 ? 2 : 1 } as RenderRequest;
   const source = clip ? clipAsset(clip, request) : undefined;
   const audio = request.schemaVersion === 1 ? request.assets.find((asset) => asset.id === "__audio_master")?.path : undefined;
   const music = isModern(plan) && plan.audio.musicAssetId && request.schemaVersion === 1
@@ -98,10 +104,22 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
     .find((item) => frame >= item.output.startFrame && frame < item.output.endFrame);
   const captionGroup = caption && isCaptionGroup(caption) ? caption : undefined;
   const textHighlight = isModern(plan) ? activeEffect(plan, "textHighlight", frame) : undefined;
-  const transition = isModern(plan) ? activeEffect(plan, "visualTransition", frame) : undefined;
+  const transition = isModern(plan) && !isV5(plan) ? activeEffect(plan, "visualTransition", frame) : undefined;
   const lightTheme = !isModern(plan) && plan.templateProps.theme === "light";
-  const theme = lightTheme ? "#f5f1e8" : "#111318";
-  const foreground = lightTheme ? "#141414" : "#ffffff";
+  const presentationColors = isV5(plan) ? paletteTokens(plan.presentation.palette) : undefined;
+  const theme = presentationColors?.background ?? (lightTheme ? "#f5f1e8" : "#111318");
+  const foreground = presentationColors?.text ?? (lightTheme ? "#141414" : "#ffffff");
+  const v5CaptionStyle = isV5(plan)
+    ? captionPresentation(plan.presentation.captions.layout, plan.presentation.captions.preset, presentationColors!)
+    : undefined;
+  const v5TransitionStyle = isV5(plan) && clip
+    ? transitionPresentation(
+      plan.presentation.transition.kind,
+      frame - clip.output.startFrame,
+      plan.presentation.transition.durationFrames,
+      presentationColors!,
+    )
+    : undefined;
 
   return (
     <AbsoluteFill style={{ backgroundColor: theme, color: foreground, fontFamily: "Arial, sans-serif" }}>
@@ -121,6 +139,7 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
           opacity: transitionOpacity(frame, transition.output, transition.parameters.amount ?? 0.2),
         }} />
       ) : null}
+      {v5TransitionStyle ? <AbsoluteFill style={v5TransitionStyle} /> : null}
       {audio && !isModern(plan) ? plan.audio.sourceClips.map((audioClip) => {
         const videoClip = plan.video.clips.find((item) => item.segmentId === audioClip.segmentId);
         if (!videoClip) return null;
@@ -161,7 +180,7 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
         />
       ) : null}
       {!isModern(plan) && plan.templateProps.title ? <div style={{ position: "absolute", top: 100, left: 70, right: 70, fontSize: 58, fontWeight: 700 }}>{plan.templateProps.title}</div> : null}
-      {caption && (isModern(plan) || plan.templateProps.captions !== "none") ? (
+      {caption && v5CaptionStyle !== null && (isModern(plan) || plan.templateProps.captions !== "none") ? (
         <Sequence from={caption.output.startFrame} durationInFrames={caption.output.endFrame - caption.output.startFrame}>
           <div style={{
             position: "absolute",
@@ -181,12 +200,13 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
             opacity: captionGroup?.animation === "fade"
               ? captionOpacity(frame, caption.output)
               : 1,
+            ...v5CaptionStyle,
           }}>
             {captionGroup
               ? captionGroup.words.map((word, index) => (
                 <React.Fragment key={`${word.output.startFrame}-${index}`}>
                   {index > 0 ? " " : null}
-                  <span style={{ color: textHighlight && captionGroup.highlight === "activeWord" && frame >= word.output.startFrame && frame < word.output.endFrame ? "#ffe45c" : foreground }}>
+                  <span style={{ color: textHighlight && captionGroup.highlight === "activeWord" && frame >= word.output.startFrame && frame < word.output.endFrame ? presentationColors?.accent ?? "#ffe45c" : foreground }}>
                     {word.text}
                   </span>
                 </React.Fragment>

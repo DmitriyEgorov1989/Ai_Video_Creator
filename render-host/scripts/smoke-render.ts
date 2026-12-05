@@ -1,16 +1,16 @@
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import assert from "node:assert/strict";
-import { mkdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { renderRequest } from "../src/render.js";
-import type { RenderRequest } from "../src/contracts.js";
+import type { CaptionPreset, EditPlanV5, RenderRequest } from "../src/contracts.js";
 
 const execFileAsync = promisify(execFile);
 const directory = resolve(".smoke");
 const sourceA = join(directory, "source-a.mp4");
 const sourceB = join(directory, "source-b.mp4");
-const output = join(directory, "output.mp4");
+const output = join(directory, "multi-source-audio.mp4");
 
 await rm(directory, { recursive: true, force: true });
 await mkdir(directory, { recursive: true });
@@ -51,11 +51,7 @@ const request: RenderRequest = {
 
 await writeFile(join(directory, "request.json"), JSON.stringify(request, null, 2));
 await renderRequest(request);
-const probe = JSON.parse((await execFileAsync("ffprobe", ["-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json", output])).stdout);
-assert.equal(probe.streams.filter((stream: { codec_type: string }) => stream.codec_type === "video").length, 1);
-assert.equal(probe.streams.filter((stream: { codec_type: string }) => stream.codec_type === "audio").length, 1);
-assert.ok(Number(probe.format.duration) >= 1.9 && Number(probe.format.duration) <= 2.1);
-await execFileAsync("ffmpeg", ["-v", "error", "-i", output, "-f", "null", "-"]);
+await verifyMp4(request, 2);
 const firstPixel = await readPixel(output, 0.25);
 const secondPixel = await readPixel(output, 1.25);
 assert.ok(firstPixel[0] > firstPixel[2] * 2, `Expected red first source, got ${firstPixel.join(",")}`);
@@ -66,7 +62,97 @@ const second880 = await bandVolume(output, 1.1, 0.7, 880);
 const removed1320 = await bandVolume(output, 1.1, 0.7, 1320);
 assert.ok(first440 > first880 + 10, `Expected 440 Hz in first clip: ${first440} dB vs ${first880} dB`);
 assert.ok(second880 > removed1320 + 10, `Expected 880 Hz and no removed 1320 Hz: ${second880} dB vs ${removed1320} dB`);
-console.error(`Smoke render completed: ${output}`);
+
+const presentationCases = [
+  { name: "none-cut", palette: "Neutral", layout: "None", preset: "none", transition: "Cut" },
+  { name: "minimal-dissolve", palette: "Warm", layout: "LowerThird", preset: "minimal", transition: "Dissolve" },
+  { name: "emphasis-fade", palette: "Cool", layout: "Center", preset: "emphasis", transition: "Fade" },
+  { name: "emphasis-wipe", palette: "Muted", layout: "FullFrame", preset: "emphasis", transition: "Wipe" },
+] as const;
+const presentationPixels: Buffer[] = [];
+
+for (const smokeCase of presentationCases) {
+  const presentationRequest = createPresentationRequest(smokeCase);
+  await writeFile(join(directory, `${smokeCase.name}.request.json`), JSON.stringify(presentationRequest, null, 2));
+  await renderRequest(presentationRequest);
+  await verifyMp4(presentationRequest, 0.8);
+  presentationPixels.push(await readPixel(presentationRequest.outputPath, 0.03));
+}
+
+for (let index = 1; index < presentationPixels.length; index += 1) {
+  const difference = presentationPixels[index].reduce(
+    (total, value, channel) => total + Math.abs(value - presentationPixels[0][channel]),
+    0,
+  );
+  assert.ok(difference > 20, `Expected ${presentationCases[index].transition} pixels to differ from Cut, got delta ${difference}`);
+}
+console.error(`Smoke render completed: ${1 + presentationCases.length} verified MP4 outputs in ${directory}`);
+
+function createPresentationRequest(smokeCase: {
+  name: string;
+  palette: EditPlanV5["presentation"]["palette"];
+  layout: EditPlanV5["presentation"]["captions"]["layout"];
+  preset: CaptionPreset;
+  transition: EditPlanV5["presentation"]["transition"]["kind"];
+}): RenderRequest {
+  const jobId = `smoke-${smokeCase.name}`;
+  const plan: EditPlanV5 = {
+    schemaVersion: 5,
+    jobId,
+    variantId: smokeCase.name,
+    revisionId: "revision-1",
+    analysisRevisionId: "analysis-1",
+    output: { width: 320, height: 568, frameRate: { numerator: 30, denominator: 1 }, durationFrames: 24 },
+    sources: [
+      { originalAssetId: "original-1", masterAssetId: "master-1", durationMicroseconds: 1_000_000 },
+      { originalAssetId: "original-2", masterAssetId: "master-2", durationMicroseconds: 2_000_000 },
+    ],
+    video: { clips: [
+      { sourceAssetId: "master-1", source: { startMicroseconds: 0, endMicroseconds: 400_000 }, master: { startMicroseconds: 0, endMicroseconds: 400_000 }, output: { startFrame: 0, endFrame: 12 }, crop: { preset: "fill", focalX: 0.5, focalY: 0.5, zoom: 1 }, effects: [] },
+      { sourceAssetId: "master-2", source: { startMicroseconds: 0, endMicroseconds: 400_000 }, master: { startMicroseconds: 0, endMicroseconds: 400_000 }, output: { startFrame: 12, endFrame: 24 }, crop: { preset: "fill", focalX: 0.5, focalY: 0.5, zoom: 1 }, effects: [] },
+    ] },
+    effects: [],
+    captions: { words: [{ text: "Smoke caption", output: { startFrame: 0, endFrame: 24 } }] },
+    audio: { sourceGain: 1 },
+    skills: [
+      "multi-clip-director", "semantic-story", "hook-builder", "smart-cut", "best-shot", "pacing-director",
+      "speech-tightening", "caption-director", "visual-director", "smart-reframe", "audio-director",
+    ].map((id) => ({ id, version: "1.0.0", status: "applied" as const, reasons: [] })),
+    styleProfile: {
+      id: "11111111111111111111111111111111",
+      revisionId: "22222222222222222222222222222222",
+      fingerprint: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      provenance: [{ analyzerId: "smoke", analyzerVersion: "1.0.0", referenceSha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }],
+    },
+    presentation: {
+      palette: smokeCase.palette,
+      captions: { layout: smokeCase.layout, preset: smokeCase.preset },
+      transition: { kind: smokeCase.transition, durationFrames: 6 },
+      zoom: { amount: 0.1 },
+    },
+  };
+  return {
+    schemaVersion: 2,
+    jobId,
+    variantId: smokeCase.name,
+    outputPath: join(directory, `${smokeCase.name}.mp4`),
+    encoding: { videoBitrateBitsPerSecond: 2_000_000, audioBitrateBitsPerSecond: 128_000 },
+    assets: request.schemaVersion === 2 ? request.assets : [],
+    plan,
+  };
+}
+
+async function verifyMp4(renderRequestValue: RenderRequest, expectedDurationSeconds: number): Promise<void> {
+  const outputStats = await stat(renderRequestValue.outputPath);
+  assert.ok(outputStats.size > 0, `Expected non-empty output: ${renderRequestValue.outputPath}`);
+  const probe = JSON.parse((await execFileAsync("ffprobe", ["-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json", renderRequestValue.outputPath])).stdout);
+  assert.equal(probe.streams.filter((stream: { codec_type: string }) => stream.codec_type === "video").length, 1);
+  assert.equal(probe.streams.filter((stream: { codec_type: string }) => stream.codec_type === "audio").length, 1);
+  assert.ok(Math.abs(Number(probe.format.duration) - expectedDurationSeconds) <= 0.1, `Unexpected duration for ${renderRequestValue.outputPath}: ${probe.format.duration}`);
+  await execFileAsync("ffmpeg", ["-v", "error", "-i", renderRequestValue.outputPath, "-f", "null", "-"]);
+  const temporaryOutput = join(directory, `.${renderRequestValue.jobId}-${renderRequestValue.variantId}.rendering.mp4`);
+  await assert.rejects(stat(temporaryOutput), (error: NodeJS.ErrnoException) => error.code === "ENOENT");
+}
 
 async function bandVolume(path: string, start: number, duration: number, frequency: number): Promise<number> {
   const result = await execFileAsync("ffmpeg", ["-v", "info", "-ss", String(start), "-t", String(duration), "-i", path, "-af", `bandpass=f=${frequency}:width_type=h:w=40,volumedetect`, "-f", "null", "-"]);

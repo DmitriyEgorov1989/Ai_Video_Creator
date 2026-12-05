@@ -114,6 +114,22 @@ export type EditPlanV4 = Omit<EditPlanV3, "schemaVersion" | "skills"> & {
   }>;
 };
 
+export type EditPlanV5 = Omit<EditPlanV4, "schemaVersion"> & {
+  schemaVersion: 5;
+  styleProfile: {
+    id: string;
+    revisionId: string;
+    fingerprint: string;
+    provenance: Array<{ analyzerId: string; analyzerVersion: string; referenceSha256: string }>;
+  };
+  presentation: {
+    palette: "Neutral" | "Warm" | "Cool" | "Vibrant" | "Muted";
+    captions: { layout: "None" | "LowerThird" | "Center" | "FullFrame"; preset: CaptionPreset };
+    transition: { kind: "Cut" | "Dissolve" | "Fade" | "Wipe"; durationFrames: number };
+    zoom: { amount: number };
+  };
+};
+
 export interface RenderAsset {
   id: string;
   path: string;
@@ -144,7 +160,7 @@ export interface RenderRequestV2 {
   schemaVersion: 2;
   jobId: string;
   variantId: string;
-  plan: EditPlanV3 | EditPlanV4;
+  plan: EditPlanV3 | EditPlanV4 | EditPlanV5;
   assets: RenderSourceAssetV2[];
   outputPath: string;
   encoding: {

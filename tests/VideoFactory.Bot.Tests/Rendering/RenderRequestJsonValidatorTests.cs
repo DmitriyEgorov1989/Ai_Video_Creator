@@ -48,7 +48,7 @@ public sealed class RenderRequestJsonValidatorTests
     }
 
     [Fact]
-    public async Task V2SchemaAllowsV3AndV4PlansButRejectsLegacyV2Plan()
+    public async Task V2SchemaAllowsV3V4AndV5PlansButRejectsLegacyV2Plan()
     {
         string path = Path.Combine(FindRepositoryRoot(), "contracts", "render-request.schema.json");
         using JsonDocument schema = JsonDocument.Parse(await File.ReadAllTextAsync(path));
@@ -63,7 +63,7 @@ public sealed class RenderRequestJsonValidatorTests
             .Select(item => item.GetProperty("$ref").GetString()!)
             .ToArray();
 
-        Assert.Equal(["edit-plan.v3.schema.json", "edit-plan.v4.schema.json"], references);
+        Assert.Equal(["edit-plan.v3.schema.json", "edit-plan.v4.schema.json", "edit-plan.v5.schema.json"], references);
         Assert.DoesNotContain("edit-plan.v2.schema.json", references);
     }
 

@@ -75,11 +75,11 @@ function validatePlan(value: unknown, issues: ValidationIssue[]): boolean {
     return false;
   }
 
-  if (value.schemaVersion === 2 || value.schemaVersion === 3 || value.schemaVersion === 4) {
+  if (value.schemaVersion === 2 || value.schemaVersion === 3 || value.schemaVersion === 4 || value.schemaVersion === 5) {
     validatePlanV2(value, issues);
     return issues.length === 0;
   }
-  if (value.schemaVersion !== 1) issues.push(issue("schema_version", "plan.schemaVersion", "Only schema versions 1, 2, 3 and 4 are supported."));
+  if (value.schemaVersion !== 1) issues.push(issue("schema_version", "plan.schemaVersion", "Only schema versions 1, 2, 3, 4 and 5 are supported."));
   for (const name of ["jobId", "variantId", "revisionId", "analysisRevisionId"]) requiredString(value[name], `plan.${name}`, issues);
   if (!Number.isInteger(value.seed)) issues.push(issue("seed_invalid", "plan.seed", "Seed must be an integer."));
   if (value.template !== "dynamic") issues.push(issue("template_unknown", "plan.template", "Only the dynamic template is supported."));
@@ -172,7 +172,7 @@ function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[
     duration = typeof output.durationFrames === "number" ? output.durationFrames : 0;
   }
   const sourceDurations = new Map<string, number>();
-  if (value.schemaVersion === 3 || value.schemaVersion === 4) {
+  if (value.schemaVersion === 3 || value.schemaVersion === 4 || value.schemaVersion === 5) {
     const sources = value.sources;
     if (!Array.isArray(sources) || sources.length === 0) {
       issues.push(issue("source_invalid", "plan.sources", "At least one source identity is required."));
@@ -214,7 +214,7 @@ function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[
       const sourceAssetValid = requiredString(clip.sourceAssetId, `${path}.sourceAssetId`, issues);
       validSourceRange(clip.source, `${path}.source`, issues);
       const masterRangeValid = validSourceRange(clip.master, `${path}.master`, issues);
-      if ((value.schemaVersion === 3 || value.schemaVersion === 4) && sourceAssetValid) {
+      if ((value.schemaVersion === 3 || value.schemaVersion === 4 || value.schemaVersion === 5) && sourceAssetValid) {
         const sourceDuration = sourceDurations.get(clip.sourceAssetId as string);
         if (sourceDuration === undefined) {
           issues.push(issue("source_unknown", `${path}.sourceAssetId`, "Clip must reference a declared Master source."));
@@ -350,12 +350,68 @@ function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[
     }
   }
   if (!Array.isArray(value.skills)) issues.push(issue("skills_invalid", "plan.skills", "Applied skills must be an array."));
-  else if (value.schemaVersion === 4) validateV4Skills(value.skills, issues);
+  else if (value.schemaVersion === 4 || value.schemaVersion === 5) validateV4Skills(value.skills, issues);
   if (value.profile !== undefined && value.profile !== "instagram-reels") issues.push(issue("enum_unknown", "plan.profile", "Unknown output profile."));
   if (value.style !== undefined && (!isRecord(value.style)
     || !["auto", "expert-clean", "dynamic-viral", "cinematic", "premium-ads"].includes(String(value.style.requested))
     || !["expert-clean", "dynamic-viral", "cinematic", "premium-ads"].includes(String(value.style.resolved)))) {
     issues.push(issue("enum_unknown", "plan.style", "Unknown requested or resolved style."));
+  }
+  if (value.schemaVersion === 5) validateV5Presentation(value, issues);
+}
+
+function closedObject(
+  value: unknown,
+  path: string,
+  allowed: readonly string[],
+  issues: ValidationIssue[],
+): value is Record<string, unknown> {
+  if (!isRecord(value)) {
+    issues.push(issue("object_required", path, "A closed object is required."));
+    return false;
+  }
+  Object.keys(value).forEach((key) => {
+    if (!allowed.includes(key)) issues.push(issue("property_unknown", `${path}.${key}`, "Unknown properties are not allowed."));
+  });
+  return true;
+}
+
+function validateV5Presentation(value: Record<string, unknown>, issues: ValidationIssue[]): void {
+  const guidN = /^(?!0{32}$)[0-9a-f]{32}$/;
+  const sha256 = /^[0-9a-f]{64}$/;
+  const analyzer = /^[A-Za-z0-9][A-Za-z0-9._+\-]{0,127}$/;
+  const styleProfile = value.styleProfile;
+  if (closedObject(styleProfile, "plan.styleProfile", ["id", "revisionId", "fingerprint", "provenance"], issues)) {
+    if (typeof styleProfile.id !== "string" || !guidN.test(styleProfile.id)) issues.push(issue("style_profile_identity_invalid", "plan.styleProfile.id", "Style profile ID must be a nonzero lowercase GUID-N."));
+    if (typeof styleProfile.revisionId !== "string" || !guidN.test(styleProfile.revisionId)) issues.push(issue("style_profile_identity_invalid", "plan.styleProfile.revisionId", "Style profile revision ID must be a nonzero lowercase GUID-N."));
+    if (typeof styleProfile.fingerprint !== "string" || !sha256.test(styleProfile.fingerprint)) issues.push(issue("style_profile_fingerprint_invalid", "plan.styleProfile.fingerprint", "Style profile fingerprint must be a lowercase SHA-256."));
+    if (!Array.isArray(styleProfile.provenance) || styleProfile.provenance.length === 0) {
+      issues.push(issue("style_profile_provenance_invalid", "plan.styleProfile.provenance", "At least one provenance entry is required."));
+    } else {
+      styleProfile.provenance.forEach((entry, index) => {
+        const path = `plan.styleProfile.provenance[${index}]`;
+        if (!closedObject(entry, path, ["analyzerId", "analyzerVersion", "referenceSha256"], issues)) return;
+        if (typeof entry.analyzerId !== "string" || !analyzer.test(entry.analyzerId)) issues.push(issue("style_profile_provenance_invalid", `${path}.analyzerId`, "Analyzer ID is invalid."));
+        if (typeof entry.analyzerVersion !== "string" || !analyzer.test(entry.analyzerVersion)) issues.push(issue("style_profile_provenance_invalid", `${path}.analyzerVersion`, "Analyzer version is invalid."));
+        if (typeof entry.referenceSha256 !== "string" || !sha256.test(entry.referenceSha256)) issues.push(issue("style_profile_provenance_invalid", `${path}.referenceSha256`, "Reference SHA-256 is invalid."));
+      });
+    }
+  }
+
+  const presentation = value.presentation;
+  if (!closedObject(presentation, "plan.presentation", ["palette", "captions", "transition", "zoom"], issues)) return;
+  if (!["Neutral", "Warm", "Cool", "Vibrant", "Muted"].includes(String(presentation.palette))) issues.push(issue("enum_unknown", "plan.presentation.palette", "Unknown presentation palette."));
+  if (closedObject(presentation.captions, "plan.presentation.captions", ["layout", "preset"], issues)) {
+    if (!["None", "LowerThird", "Center", "FullFrame"].includes(String(presentation.captions.layout))) issues.push(issue("enum_unknown", "plan.presentation.captions.layout", "Unknown caption layout."));
+    if (!["none", "minimal", "emphasis"].includes(String(presentation.captions.preset))) issues.push(issue("enum_unknown", "plan.presentation.captions.preset", "Unknown caption preset."));
+  }
+  if (closedObject(presentation.transition, "plan.presentation.transition", ["kind", "durationFrames"], issues)) {
+    if (!["Cut", "Dissolve", "Fade", "Wipe"].includes(String(presentation.transition.kind))) issues.push(issue("enum_unknown", "plan.presentation.transition.kind", "Unknown transition kind."));
+    if (!Number.isInteger(presentation.transition.durationFrames) || Number(presentation.transition.durationFrames) < 0) issues.push(issue("transition_duration_invalid", "plan.presentation.transition.durationFrames", "Transition duration must be a non-negative frame count."));
+  }
+  if (closedObject(presentation.zoom, "plan.presentation.zoom", ["amount"], issues)
+    && (typeof presentation.zoom.amount !== "number" || presentation.zoom.amount < 0 || presentation.zoom.amount > 0.25)) {
+    issues.push(issue("zoom_invalid", "plan.presentation.zoom.amount", "Zoom amount must be between 0 and 0.25."));
   }
 }
 
@@ -422,8 +478,8 @@ export function validateRenderRequest(value: unknown): ValidationIssue[] {
   }
   validatePlan(value.plan, issues);
   if (isRecord(value.plan)) {
-    if ((value.schemaVersion === 2) !== (value.plan.schemaVersion === 3 || value.plan.schemaVersion === 4)) {
-      issues.push(issue("contract_version_mismatch", "plan.schemaVersion", "RenderRequest V2 requires Edit Plan V3 or V4; legacy plans require RenderRequest V1."));
+    if ((value.schemaVersion === 2) !== (value.plan.schemaVersion === 3 || value.plan.schemaVersion === 4 || value.plan.schemaVersion === 5)) {
+      issues.push(issue("contract_version_mismatch", "plan.schemaVersion", "RenderRequest V2 requires Edit Plan V3, V4 or V5; legacy plans require RenderRequest V1."));
     }
     if (value.plan.jobId !== value.jobId) {
       issues.push(issue("plan_job_id_mismatch", "plan.jobId", "Plan jobId must match the render request jobId."));

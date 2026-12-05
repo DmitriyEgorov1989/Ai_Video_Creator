@@ -30,6 +30,38 @@ public sealed class EditPlanContractDispatcherTests
         Assert.Empty(result.Issues);
     }
 
+    [Fact]
+    public void DispatchesV5WithPinnedStylePresentation()
+    {
+        using JsonDocument document = JsonDocument.Parse(CreateV5Node().ToJsonString());
+
+        EditPlanContractDispatch result = EditPlanContractDispatcher.Dispatch(document.RootElement);
+
+        Assert.Equal(5, result.Version);
+        Assert.Equal(EditPlanContractStatus.Accepted, result.Status);
+        Assert.Empty(result.Issues);
+    }
+
+    [Theory]
+    [InlineData("missing-profile", "style_profile.required")]
+    [InlineData("palette", "style_profile.palette_invalid")]
+    [InlineData("transition-duration", "style_profile.transition_duration_invalid")]
+    [InlineData("zoom", "style_profile.zoom_invalid")]
+    public void RejectsInvalidV5StylePresentation(string mutation, string expectedCode)
+    {
+        JsonObject plan = CreateV5Node();
+        if (mutation == "missing-profile") plan.Remove("styleProfile");
+        if (mutation == "palette") plan["presentation"]!["palette"] = "Sepia";
+        if (mutation == "transition-duration") plan["presentation"]!["transition"]!["durationFrames"] = -1;
+        if (mutation == "zoom") plan["presentation"]!["zoom"]!["amount"] = 0.251m;
+        using JsonDocument document = JsonDocument.Parse(plan.ToJsonString());
+
+        EditPlanContractDispatch result = EditPlanContractDispatcher.Dispatch(document.RootElement);
+
+        Assert.Equal(EditPlanContractStatus.Invalid, result.Status);
+        Assert.Contains(result.Issues, issue => issue.Code == expectedCode);
+    }
+
     [Theory]
     [InlineData("missing", "skill.missing")]
     [InlineData("duplicate", "skill.duplicate")]
@@ -126,6 +158,32 @@ public sealed class EditPlanContractDispatcherTests
                 ["message"] = "The deterministic decision was recorded."
             })
         }).ToArray());
+        return plan;
+    }
+
+    private static JsonObject CreateV5Node()
+    {
+        JsonObject plan = CreateV4Node();
+        plan["schemaVersion"] = 5;
+        plan["styleProfile"] = new JsonObject
+        {
+            ["id"] = "11111111111111111111111111111111",
+            ["revisionId"] = "22222222222222222222222222222222",
+            ["fingerprint"] = new string('a', 64),
+            ["provenance"] = new JsonArray(new JsonObject
+            {
+                ["analyzerId"] = "test-analyzer",
+                ["analyzerVersion"] = "1.0.0",
+                ["referenceSha256"] = new string('b', 64)
+            })
+        };
+        plan["presentation"] = new JsonObject
+        {
+            ["palette"] = "Warm",
+            ["captions"] = new JsonObject { ["layout"] = "LowerThird", ["preset"] = "emphasis" },
+            ["transition"] = new JsonObject { ["kind"] = "Dissolve", ["durationFrames"] = 6 },
+            ["zoom"] = new JsonObject { ["amount"] = 0.1m }
+        };
         return plan;
     }
 
