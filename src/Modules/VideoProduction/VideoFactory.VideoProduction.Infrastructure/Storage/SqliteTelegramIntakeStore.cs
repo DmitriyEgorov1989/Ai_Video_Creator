@@ -1,23 +1,17 @@
 using System.Collections.Immutable;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.Data.Sqlite;
 using VideoFactory.VideoProduction.Application.Jobs.CreateJob;
 using VideoFactory.VideoProduction.Application.TelegramIntake;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
+using VideoFactory.VideoProduction.Domain.Validation;
 
 namespace VideoFactory.VideoProduction.Infrastructure.Storage;
 
 /// <summary>Сохраняет Telegram intake sessions и reservations в SQLite.</summary>
 public sealed class SqliteTelegramIntakeStore : ITelegramIntakeStore
 {
-    private static readonly JsonSerializerOptions StyleProfileJsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-    };
-
     private const long MaximumSessionBytes = 524_288_000;
     private const long MaximumSessionDurationMicroseconds = 600_000_000;
     private const int MaximumItems = 5;
@@ -628,25 +622,15 @@ public sealed class SqliteTelegramIntakeStore : ITelegramIntakeStore
             || reader.IsDBNull(4) || reader.GetInt64(4) != userId)
             return (false, null);
 
-        try
-        {
-            StyleProfile? profile = JsonSerializer.Deserialize<StyleProfile>(
-                reader.GetString(2), StyleProfileJsonOptions);
-            return profile is not null
-                && profile.Id.ToString() == reader.GetString(1)
-                && profile.RevisionId.ToString() == reader.GetString(0)
-                && string.Equals(profile.Fingerprint, reader.GetString(3), StringComparison.Ordinal)
-                    ? (true, profile)
-                    : (false, null);
-        }
-        catch (JsonException)
-        {
+        StyleProfileContractResult result = StyleProfileContractDispatcher.Deserialize(reader.GetString(2));
+        if (result is not StyleProfileContractResult.Accepted accepted)
             return (false, null);
-        }
-        catch (ArgumentException)
-        {
-            return (false, null);
-        }
+        StyleProfile profile = accepted.Profile;
+        return profile.Id.ToString() == reader.GetString(1)
+            && profile.RevisionId.ToString() == reader.GetString(0)
+            && string.Equals(profile.Fingerprint, reader.GetString(3), StringComparison.Ordinal)
+                ? (true, profile)
+                : (false, null);
     }
 
     private static async Task<(Guid SessionId, string? Instruction, RequestedReelsStyle Style, int? Duration)?>

@@ -6,6 +6,77 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Storage;
 public sealed class SqliteMigrationTests
 {
     [Fact]
+    public async Task VersionTwentyTwoPreservesV1RevisionAndActiveSelection()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"style-profile-v2-upgrade-{Guid.NewGuid():N}.db");
+        string cs = $"Data Source={path};Pooling=False";
+        try
+        {
+            await using SqliteConnection connection = new(cs);
+            await connection.OpenAsync();
+            await using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
+                INSERT INTO schema_migrations
+                SELECT value, '2000' FROM json_each('[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21]');
+                CREATE TABLE style_profiles (
+                    profile_id TEXT PRIMARY KEY, telegram_user_id INTEGER NOT NULL,
+                    display_name TEXT NOT NULL, normalized_name TEXT NOT NULL, created_at TEXT NOT NULL);
+                CREATE TABLE artifacts (artifact_id TEXT PRIMARY KEY);
+                CREATE TABLE style_profile_revisions (
+                    revision_id TEXT PRIMARY KEY, profile_id TEXT NOT NULL,
+                    schema_version INTEGER NOT NULL CHECK (schema_version = 1),
+                    profile_json TEXT NOT NULL, fingerprint TEXT NOT NULL,
+                    reference_artifact_id TEXT NOT NULL, analysis_artifact_id TEXT NOT NULL,
+                    created_at TEXT NOT NULL);
+                CREATE INDEX ix_style_profile_revisions_profile_created
+                    ON style_profile_revisions (profile_id, created_at);
+                CREATE TRIGGER style_profile_revisions_no_update
+                BEFORE UPDATE ON style_profile_revisions
+                BEGIN
+                    SELECT RAISE(ABORT, 'Published style profile revisions are immutable.');
+                END;
+                CREATE TABLE user_style_profile_selections (
+                    telegram_user_id INTEGER PRIMARY KEY, revision_id TEXT NOT NULL, selected_at TEXT NOT NULL,
+                    FOREIGN KEY (revision_id) REFERENCES style_profile_revisions (revision_id));
+                INSERT INTO style_profiles VALUES ('profile', 123, 'V1', 'V1', '2000');
+                INSERT INTO artifacts VALUES ('reference'), ('analysis');
+                INSERT INTO style_profile_revisions VALUES (
+                    'revision', 'profile', 1, '{"schemaVersion":1}', 'fingerprint',
+                    'reference', 'analysis', '2000');
+                INSERT INTO user_style_profile_selections VALUES (123, 'revision', '2000');
+                """;
+            await command.ExecuteNonQueryAsync();
+
+            SqliteMigrationRunner runner = new(cs);
+            await runner.InitializeAsync(CancellationToken.None);
+            await runner.InitializeAsync(CancellationToken.None);
+
+            command.CommandText = """
+                SELECT r.schema_version, r.profile_json, r.fingerprint, s.revision_id
+                FROM style_profile_revisions r
+                JOIN user_style_profile_selections s ON s.revision_id = r.revision_id;
+                """;
+            await using SqliteDataReader reader = await command.ExecuteReaderAsync();
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(1, reader.GetInt32(0));
+            Assert.Equal("{\"schemaVersion\":1}", reader.GetString(1));
+            Assert.Equal("fingerprint", reader.GetString(2));
+            Assert.Equal("revision", reader.GetString(3));
+            await reader.DisposeAsync();
+
+            command.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'style_profile_revisions';";
+            Assert.Contains("schema_version IN (1, 2)", (string)(await command.ExecuteScalarAsync())!);
+            command.CommandText = "PRAGMA foreign_key_check;";
+            Assert.Null(await command.ExecuteScalarAsync());
+        }
+        finally
+        {
+            File.Delete(path); File.Delete(path + "-wal"); File.Delete(path + "-shm");
+        }
+    }
+
+    [Fact]
     public async Task LatestSchemaPreservesExistingDataAndCanRunAgain()
     {
         string path = Path.Combine(Path.GetTempPath(), $"style-profile-upgrade-{Guid.NewGuid():N}.db");
@@ -33,7 +104,7 @@ public sealed class SqliteMigrationTests
             await runner.InitializeAsync(CancellationToken.None);
 
             command.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
-            Assert.Equal(21L, (long)(await command.ExecuteScalarAsync())!);
+            Assert.Equal(22L, (long)(await command.ExecuteScalarAsync())!);
             command.CommandText = "SELECT comment FROM jobs WHERE job_id = 'existing-job';";
             Assert.Equal("keep", await command.ExecuteScalarAsync());
             command.CommandText = "SELECT relative_path FROM artifacts WHERE artifact_id = 'existing-artifact';";
@@ -364,7 +435,7 @@ public sealed class SqliteMigrationTests
                 await using SqliteCommand journalCommand = connection.CreateCommand();
                 journalCommand.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
                 long migrationCount = (long)(await journalCommand.ExecuteScalarAsync())!;
-                 Assert.Equal(21, migrationCount);
+                 Assert.Equal(22, migrationCount);
 
                  await using SqliteCommand jobStyleColumnsCommand = connection.CreateCommand();
                  jobStyleColumnsCommand.CommandText = """

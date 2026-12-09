@@ -333,6 +333,15 @@ public sealed class SqliteMigrationRunner
                 cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
         }
 
+        if (!await IsAppliedAsync(connection, transaction, 22, cancellationToken))
+        {
+            if (await TableExistsAsync(connection, transaction, "style_profile_revisions", cancellationToken))
+                await ExecuteAsync(connection, transaction, StyleProfileV2SchemaSql, cancellationToken);
+            await ExecuteAsync(connection, transaction,
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (22, $appliedAt);",
+                cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
         await transaction.CommitAsync(cancellationToken);
         await ExecuteAsync(connection, transaction: null, "PRAGMA foreign_keys = ON;", cancellationToken);
     }
@@ -880,6 +889,41 @@ public sealed class SqliteMigrationRunner
         CREATE UNIQUE INDEX ux_style_profile_intake_one_open_user
             ON style_profile_intake_sessions (telegram_user_id)
             WHERE status IN (0, 1, 2);
+        """;
+
+    private const string StyleProfileV2SchemaSql = """
+        CREATE TABLE style_profile_revisions_new (
+            revision_id TEXT PRIMARY KEY,
+            profile_id TEXT NOT NULL,
+            schema_version INTEGER NOT NULL CHECK (schema_version IN (1, 2)),
+            profile_json TEXT NOT NULL,
+            fingerprint TEXT NOT NULL,
+            reference_artifact_id TEXT NOT NULL,
+            analysis_artifact_id TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            FOREIGN KEY (profile_id) REFERENCES style_profiles (profile_id) ON DELETE CASCADE,
+            FOREIGN KEY (reference_artifact_id) REFERENCES artifacts (artifact_id),
+            FOREIGN KEY (analysis_artifact_id) REFERENCES artifacts (artifact_id)
+        );
+
+        INSERT INTO style_profile_revisions_new (
+            revision_id, profile_id, schema_version, profile_json, fingerprint,
+            reference_artifact_id, analysis_artifact_id, created_at)
+        SELECT revision_id, profile_id, schema_version, profile_json, fingerprint,
+               reference_artifact_id, analysis_artifact_id, created_at
+        FROM style_profile_revisions;
+
+        DROP TABLE style_profile_revisions;
+        ALTER TABLE style_profile_revisions_new RENAME TO style_profile_revisions;
+
+        CREATE INDEX ix_style_profile_revisions_profile_created
+            ON style_profile_revisions (profile_id, created_at);
+
+        CREATE TRIGGER style_profile_revisions_no_update
+        BEFORE UPDATE ON style_profile_revisions
+        BEGIN
+            SELECT RAISE(ABORT, 'Published style profile revisions are immutable.');
+        END;
         """;
 
     private const string StyleVisionSchemaSql = """

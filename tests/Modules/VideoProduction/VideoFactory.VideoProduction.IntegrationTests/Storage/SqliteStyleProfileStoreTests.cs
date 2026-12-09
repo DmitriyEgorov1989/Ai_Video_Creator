@@ -61,6 +61,30 @@ public sealed class SqliteStyleProfileStoreTests
     }
 
     [Fact]
+    public async Task V2RevisionAndRecipeHashSurviveNewStoreInstance()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        ArtifactId reference = await RegisterArtifactAsync(database, "style-reference", "v2-reference.mp4");
+        ArtifactId analysis = await RegisterArtifactAsync(database, "style-analysis", "v2-analysis.json");
+        const long userId = 987654321;
+        Guid sessionId = Guid.NewGuid();
+        StyleProfile profile = CreateProfile(CreateRecipe());
+        SqliteStyleProfileStore store = new(database.ConnectionString);
+        await store.StartIntakeAsync(sessionId, userId, userId, CancellationToken.None);
+        await store.SetIntakeNameAsync(sessionId, userId, "V2", CancellationToken.None);
+        await store.AttachReferenceAsync(sessionId, userId, reference, CancellationToken.None);
+
+        Assert.IsType<PublishStyleProfileRevisionResult.Created>(
+            await store.PublishAsync(sessionId, userId, profile, analysis, CancellationToken.None));
+        StoredStyleProfileRevision? restored = await new SqliteStyleProfileStore(database.ConnectionString)
+            .GetRevisionAsync(userId, profile.RevisionId, CancellationToken.None);
+
+        Assert.Equal(2, restored?.Profile.SchemaVersion);
+        Assert.Equal(profile.EditingRecipe?.RecipeHash, restored?.Profile.EditingRecipe?.RecipeHash);
+        Assert.Equal(profile.Fingerprint, restored?.Profile.Fingerprint);
+    }
+
+    [Fact]
     public async Task DuplicateNormalizedNameReturnsExpectedConflict()
     {
         await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
@@ -233,25 +257,43 @@ public sealed class SqliteStyleProfileStoreTests
         return artifactId;
     }
 
-    private static StyleProfile CreateProfile() => new(
-        StyleProfileId.New(),
-        StyleProfileRevisionId.New(),
-        new PacingStyleProfile(
+    private static StyleProfile CreateProfile(EditingRecipe? recipe = null)
+    {
+        StyleProfileId id = StyleProfileId.New();
+        StyleProfileRevisionId revisionId = StyleProfileRevisionId.New();
+        PacingStyleProfile pacing = new(
             StyleMetric.Unknown(),
             StyleMetric.Unknown(),
             StyleMetric.Unknown(),
             StyleMetric.Unknown(),
             StyleMetric.Unknown(),
             StyleMetric.Unknown(),
-            StyleMetric.Unknown()),
-        new SpeechStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown(), StyleMetric.Unknown()),
-        new VisualStyleProfile(
+            StyleMetric.Unknown());
+        SpeechStyleProfile speech = new(StyleMetric.Unknown(), StyleMetric.Unknown(), StyleMetric.Unknown());
+        VisualStyleProfile visual = new(
             new StyleCategory<MotionLevel>(MotionLevel.Unknown, 0m),
             new StyleCategory<ExposureStyle>(ExposureStyle.Unknown, 0m),
             new StyleCategory<PaletteStyle>(PaletteStyle.Unknown, 0m),
-            new StyleCategory<VisualHookKind>(VisualHookKind.Unknown, 0m)),
-        new CaptionStyleProfile(new StyleCategory<CaptionLayout>(CaptionLayout.Unknown, 0m)),
-        new TransitionStyleProfile(new StyleCategory<TransitionKind>(TransitionKind.Unknown, 0m)),
-        new AudioStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown()),
+            new StyleCategory<VisualHookKind>(VisualHookKind.Unknown, 0m));
+        CaptionStyleProfile captions = new(new StyleCategory<CaptionLayout>(CaptionLayout.Unknown, 0m));
+        TransitionStyleProfile transitions = new(new StyleCategory<TransitionKind>(TransitionKind.Unknown, 0m));
+        AudioStyleProfile audio = new(StyleMetric.Unknown(), StyleMetric.Unknown());
+        StyleProfileProvenance[] provenance =
+            [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))];
+        return recipe is null
+            ? new StyleProfile(id, revisionId, pacing, speech, visual, captions, transitions, audio, provenance)
+            : new StyleProfile(id, revisionId, pacing, speech, visual, captions, transitions, audio, provenance, recipe);
+    }
+
+    private static EditingRecipe CreateRecipe() => EditingRecipe.Create(
+        [new RecipeShot(0m, 0.5m), new RecipeShot(0.5m, 1m)],
+        [new RecipeTransition(1, RecipeTransitionKind.Cut, 1)],
+        new CaptionRecipe(
+            0.1m, 0.7m, 0.8m, 0.2m, 0.04m, CaptionWeight.Bold,
+            "#FFFFFF", "#000000", 0.7m, CaptionBorder.None,
+            CaptionCasing.AsSpoken, CaptionAnimationKind.None, 2),
+        new PaletteRecipe("#000000", "#FFFFFF", "#FF0000"),
+        new HookRecipe(HookTreatment.ProductReveal, 30),
+        [new RecipeEffect(RecipeEffectKind.None, 0m)],
         [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))]);
 }

@@ -60,3 +60,21 @@ test("style profile V1 schema rejects empty identity and provenance", async () =
   oversizedMetric.pacing.durationMilliseconds.value = 1e100;
   assert.equal(validate(oversizedMetric), false);
 });
+
+test("style profile V2 schema accepts a complete editing recipe", async () => {
+  const schema = await loadJson("style-profile.v2.schema.json");
+  const fixture = await loadJson("fixtures/style-profile.v2.valid.json");
+  const validate = new Ajv2020({allErrors: true}).compile(schema);
+
+  assert.equal(validate(fixture), true, JSON.stringify(validate.errors));
+});
+
+test("style profile V2 schema requires caption recipe and validates hash shape only", async () => {
+  const schema = await loadJson("style-profile.v2.schema.json");
+  const validate = new Ajv2020({allErrors: true}).compile(schema);
+  const missingCaption = await loadJson("fixtures/style-profile.v2.invalid-missing-caption.json");
+  const mismatchedHash = await loadJson("fixtures/style-profile.v2.invalid-recipe-hash.json");
+
+  assert.equal(validate(missingCaption), false);
+  assert.equal(validate(mismatchedHash), true, JSON.stringify(validate.errors));
+});

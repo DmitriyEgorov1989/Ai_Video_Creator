@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 2,
+  "id": "11111111111111111111111111111111",
+  "revisionId": "22222222222222222222222222222222",
+  "pacing": {
+    "durationMilliseconds": { "status": "Known", "value": 30000, "confidenceFraction": 1 },
+    "shotCount": { "status": "Known", "value": 12, "confidenceFraction": 1 },
+    "cutsPerMinute": { "status": "Known", "value": 22, "confidenceFraction": 0.95 },
+    "medianShotDurationMilliseconds": { "status": "Known", "value": 1200, "confidenceFraction": 0.95 },
+    "shotDurationP25Milliseconds": { "status": "Known", "value": 800, "confidenceFraction": 0.9 },
+    "shotDurationP75Milliseconds": { "status": "Known", "value": 1700, "confidenceFraction": 0.9 },
+    "openingShotDurationMilliseconds": { "status": "Known", "value": 900, "confidenceFraction": 1 }
+  },
+  "speech": {
+    "speechRatioFraction": { "status": "Known", "value": 0.72, "confidenceFraction": 0.9 },
+    "medianPauseDurationMilliseconds": { "status": "Known", "value": 350, "confidenceFraction": 0.85 },
+    "wordsPerMinute": { "status": "Known", "value": 145, "confidenceFraction": 0.9 }
+  },
+  "visual": {
+    "motion": { "value": "High", "confidenceFraction": 0.8 },
+    "exposure": { "value": "Balanced", "confidenceFraction": 0.9 },
+    "palette": { "value": "Warm", "confidenceFraction": 0.75 },
+    "hook": { "value": "ProductReveal", "confidenceFraction": 0.8 }
+  },
+  "captions": { "layout": { "value": "LowerThird", "confidenceFraction": 0.9 } },
+  "transitions": { "dominantKind": { "value": "Cut", "confidenceFraction": 1 } },
+  "audio": {
+    "targetLoudnessLufs": { "status": "Known", "value": -16, "confidenceFraction": 1 },
+    "maximumTruePeakDbtp": { "status": "Known", "value": -1, "confidenceFraction": 1 }
+  },
+  "provenance": [
+    { "analyzerId": "ffmpeg", "analyzerVersion": "7.1", "referenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+    { "analyzerId": "vision", "analyzerVersion": "2.0.0", "referenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+  ],
+  "editingRecipe": {
+    "shots": [
+      { "startFraction": 0, "endFraction": 0.5 },
+      { "startFraction": 0.5, "endFraction": 1 }
+    ],
+    "transitions": [{ "boundaryIndex": 1, "kind": "Cut", "durationFrames": 1 }],
+    "captions": {
+      "leftFraction": 0.1,
+      "topFraction": 0.7,
+      "widthFraction": 0.8,
+      "heightFraction": 0.2,
+      "fontSizeHeightFraction": 0.04,
+      "weight": "Bold",
+      "foregroundRgb": "#FFFFFF",
+      "backgroundRgb": "#000000",
+      "backgroundOpacityFraction": 0.7,
+      "border": "None",
+      "casing": "AsSpoken",
+      "animation": "None",
+      "maximumLines": 2
+    },
+    "palette": { "backgroundRgb": "#000000", "textRgb": "#FFFFFF", "accentRgb": "#FF0000" },
+    "hook": { "treatment": "ProductReveal", "durationFrames": 30 },
+    "effects": [{ "kind": "None", "densityFraction": 0 }],
+    "provenance": [
+      { "analyzerId": "ffmpeg", "analyzerVersion": "7.1", "referenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+      { "analyzerId": "vision", "analyzerVersion": "2.0.0", "referenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+    ],
+    "recipeHash": "0000000000000000000000000000000000000000000000000000000000000000"
+  },
+  "fingerprint": "1b3ff00c0f02300c00747e7d25a59c7dc2962c4200abf9d94881a7365a475b7c"
+}

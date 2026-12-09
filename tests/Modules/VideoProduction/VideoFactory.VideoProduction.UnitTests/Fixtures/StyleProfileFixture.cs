@@ -4,6 +4,30 @@ namespace VideoFactory.VideoProduction.UnitTests.Fixtures;
 
 internal static class StyleProfileFixture
 {
+    internal static EditingRecipe CreateRecipe(IReadOnlyList<decimal> boundaries) =>
+        EditingRecipe.Create(
+            boundaries.Zip(boundaries.Skip(1), (start, end) => new RecipeShot(start, end)),
+            Enumerable.Range(1, boundaries.Count - 2)
+                .Select(index => new RecipeTransition(index, RecipeTransitionKind.Cut, 1)),
+            new CaptionRecipe(
+                0.1m,
+                0.7m,
+                0.8m,
+                0.2m,
+                0.04m,
+                CaptionWeight.Bold,
+                "#FFFFFF",
+                "#000000",
+                0.7m,
+                CaptionBorder.None,
+                CaptionCasing.AsSpoken,
+                CaptionAnimationKind.None,
+                2),
+            new PaletteRecipe("#000000", "#FFFFFF", "#FF0000"),
+            new HookRecipe(HookTreatment.ProductReveal, 30),
+            [new RecipeEffect(RecipeEffectKind.None, 0m)],
+            [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))]);
+
     internal static StyleProfile Create(
         StyleMetric? targetLoudnessLufs = null,
         StyleMetric? maximumTruePeakDbtp = null,
@@ -35,4 +59,27 @@ internal static class StyleProfileFixture
             targetLoudnessLufs ?? StyleMetric.Unknown(),
             maximumTruePeakDbtp ?? StyleMetric.Unknown()),
         [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))]);
+
+    internal static StyleProfile CreateV2() => new(
+        StyleProfileId.New(),
+        StyleProfileRevisionId.New(),
+        new PacingStyleProfile(
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown()),
+        new SpeechStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown(), StyleMetric.Unknown()),
+        new VisualStyleProfile(
+            new StyleCategory<MotionLevel>(MotionLevel.Unknown, 0m),
+            new StyleCategory<ExposureStyle>(ExposureStyle.Unknown, 0m),
+            new StyleCategory<PaletteStyle>(PaletteStyle.Unknown, 0m),
+            new StyleCategory<VisualHookKind>(VisualHookKind.Unknown, 0m)),
+        new CaptionStyleProfile(new StyleCategory<CaptionLayout>(CaptionLayout.Unknown, 0m)),
+        new TransitionStyleProfile(new StyleCategory<TransitionKind>(TransitionKind.Unknown, 0m)),
+        new AudioStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown()),
+        [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))],
+        CreateRecipe([0m, 0.5m, 1m]));
 }

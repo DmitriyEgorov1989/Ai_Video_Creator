@@ -37,6 +37,8 @@ internal static class StyleProfileFingerprint
                 writer.WriteEndObject();
             }
             writer.WriteEndArray();
+            if (profile.EditingRecipe is not null)
+                writer.WriteString("editingRecipeHash", profile.EditingRecipe.RecipeHash);
             writer.WriteEndObject();
         }
 

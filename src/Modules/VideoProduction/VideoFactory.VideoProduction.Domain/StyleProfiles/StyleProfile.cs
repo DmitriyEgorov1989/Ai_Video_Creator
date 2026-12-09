@@ -46,15 +46,18 @@ public sealed record StyleProfileProvenance
 }
 
 /// <summary>
-/// Представляет неизменяемую ревизию проверенного пользовательского профиля монтажа V1.
+/// Представляет неизменяемую ревизию проверенного пользовательского профиля монтажа V1 или V2.
 /// </summary>
 public sealed record StyleProfile
 {
+    /// <summary>Версия исходного JSON-контракта профиля без editing recipe.</summary>
+    public const int LegacySchemaVersion = 1;
+
     /// <summary>Текущая версия JSON-контракта профиля.</summary>
-    public const int CurrentSchemaVersion = 1;
+    public const int CurrentSchemaVersion = 2;
 
     /// <summary>Получает версию JSON-контракта.</summary>
-    public int SchemaVersion => CurrentSchemaVersion;
+    public int SchemaVersion { get; }
 
     /// <summary>Получает идентификатор профиля.</summary>
     public StyleProfileId Id { get; }
@@ -83,6 +86,10 @@ public sealed record StyleProfile
     /// <summary>Получает непустой список источников измерений без пользовательского содержимого.</summary>
     public ImmutableArray<StyleProfileProvenance> Provenance { get; }
 
+    /// <summary>Получает закрытую editing recipe для V2 или <see langword="null" /> для V1.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public EditingRecipe? EditingRecipe { get; }
+
     /// <summary>Получает детерминированный SHA-256 значений профиля и версий анализаторов в lowercase hex.</summary>
     public string Fingerprint { get; }
 
@@ -108,39 +115,23 @@ public sealed record StyleProfile
         TransitionStyleProfile transitions,
         AudioStyleProfile audio,
         IEnumerable<StyleProfileProvenance> provenance)
+        : this(
+            LegacySchemaVersion,
+            id,
+            revisionId,
+            pacing,
+            speech,
+            visual,
+            captions,
+            transitions,
+            audio,
+            provenance,
+            editingRecipe: null,
+            fingerprint: null)
     {
-        if (id.IsEmpty) throw new ArgumentException("Style profile ID cannot be empty.", nameof(id));
-        if (revisionId.IsEmpty) throw new ArgumentException("Style profile revision ID cannot be empty.", nameof(revisionId));
-        ArgumentNullException.ThrowIfNull(pacing);
-        ArgumentNullException.ThrowIfNull(speech);
-        ArgumentNullException.ThrowIfNull(visual);
-        ArgumentNullException.ThrowIfNull(captions);
-        ArgumentNullException.ThrowIfNull(transitions);
-        ArgumentNullException.ThrowIfNull(audio);
-        ArgumentNullException.ThrowIfNull(provenance);
-
-        ImmutableArray<StyleProfileProvenance> provenanceItems = provenance.ToImmutableArray();
-        if (provenanceItems.IsDefaultOrEmpty)
-            throw new ArgumentException("At least one provenance entry is required.", nameof(provenance));
-        if (provenanceItems.Any(item => item is null))
-            throw new ArgumentException("Provenance entries cannot be null.", nameof(provenance));
-
-        Id = id;
-        RevisionId = revisionId;
-        Pacing = pacing;
-        Speech = speech;
-        Visual = visual;
-        Captions = captions;
-        Transitions = transitions;
-        Audio = audio;
-        Provenance = provenanceItems;
-        Fingerprint = StyleProfileFingerprint.Compute(this);
     }
 
-    /// <summary>
-    /// Восстанавливает профиль из JSON-контракта и проверяет его версию и fingerprint.
-    /// </summary>
-    /// <param name="schemaVersion">Версия контракта; поддерживается только значение <c>1</c>.</param>
+    /// <summary>Создаёт проверенную неизменяемую ревизию профиля V2.</summary>
     /// <param name="id">Идентификатор профиля.</param>
     /// <param name="revisionId">Идентификатор ревизии.</param>
     /// <param name="pacing">Секция ритма; <see langword="null" /> недопустим.</param>
@@ -150,7 +141,47 @@ public sealed record StyleProfile
     /// <param name="transitions">Секция переходов; <see langword="null" /> недопустим.</param>
     /// <param name="audio">Секция аудиопараметров; <see langword="null" /> недопустим.</param>
     /// <param name="provenance">Непустой список источников измерений без элементов <see langword="null" />.</param>
-    /// <param name="fingerprint">Ожидаемый SHA-256 значений профиля и версий анализаторов; <see langword="null" /> недопустим.</param>
+    /// <param name="editingRecipe">Закрытая editing recipe; <see langword="null" /> недопустим.</param>
+    public StyleProfile(
+        StyleProfileId id,
+        StyleProfileRevisionId revisionId,
+        PacingStyleProfile pacing,
+        SpeechStyleProfile speech,
+        VisualStyleProfile visual,
+        CaptionStyleProfile captions,
+        TransitionStyleProfile transitions,
+        AudioStyleProfile audio,
+        IEnumerable<StyleProfileProvenance> provenance,
+        EditingRecipe editingRecipe)
+        : this(
+            CurrentSchemaVersion,
+            id,
+            revisionId,
+            pacing,
+            speech,
+            visual,
+            captions,
+            transitions,
+            audio,
+            provenance,
+            editingRecipe,
+            fingerprint: null)
+    {
+    }
+
+    /// <summary>Восстанавливает V1 или V2 из JSON и проверяет fingerprint и соответствие версии recipe.</summary>
+    /// <param name="schemaVersion">Версия контракта <c>1</c> или <c>2</c>.</param>
+    /// <param name="id">Идентификатор профиля.</param>
+    /// <param name="revisionId">Идентификатор ревизии.</param>
+    /// <param name="pacing">Секция ритма; <see langword="null" /> недопустим.</param>
+    /// <param name="speech">Секция речи; <see langword="null" /> недопустим.</param>
+    /// <param name="visual">Визуальная секция; <see langword="null" /> недопустим.</param>
+    /// <param name="captions">Секция субтитров; <see langword="null" /> недопустим.</param>
+    /// <param name="transitions">Секция переходов; <see langword="null" /> недопустим.</param>
+    /// <param name="audio">Секция аудиопараметров; <see langword="null" /> недопустим.</param>
+    /// <param name="provenance">Непустой список источников измерений без элементов <see langword="null" />.</param>
+    /// <param name="fingerprint">Ожидаемый SHA-256 профиля; <see langword="null" /> недопустим.</param>
+    /// <param name="editingRecipe">Recipe для V2 или <see langword="null" /> для V1.</param>
     [JsonConstructor]
     public StyleProfile(
         int schemaVersion,
@@ -163,13 +194,72 @@ public sealed record StyleProfile
         TransitionStyleProfile transitions,
         AudioStyleProfile audio,
         ImmutableArray<StyleProfileProvenance> provenance,
-        string fingerprint)
-        : this(id, revisionId, pacing, speech, visual, captions, transitions, audio, provenance)
+        string fingerprint,
+        EditingRecipe? editingRecipe = null)
+        : this(
+            schemaVersion,
+            id,
+            revisionId,
+            pacing,
+            speech,
+            visual,
+            captions,
+            transitions,
+            audio,
+            (IEnumerable<StyleProfileProvenance>)provenance,
+            editingRecipe,
+            fingerprint)
     {
-        if (schemaVersion != CurrentSchemaVersion)
-            throw new ArgumentOutOfRangeException(nameof(schemaVersion));
         ArgumentNullException.ThrowIfNull(fingerprint);
-        if (!string.Equals(Fingerprint, fingerprint, StringComparison.Ordinal))
+    }
+
+    private StyleProfile(
+        int schemaVersion,
+        StyleProfileId id,
+        StyleProfileRevisionId revisionId,
+        PacingStyleProfile pacing,
+        SpeechStyleProfile speech,
+        VisualStyleProfile visual,
+        CaptionStyleProfile captions,
+        TransitionStyleProfile transitions,
+        AudioStyleProfile audio,
+        IEnumerable<StyleProfileProvenance> provenance,
+        EditingRecipe? editingRecipe,
+        string? fingerprint)
+    {
+        if (schemaVersion is not (LegacySchemaVersion or CurrentSchemaVersion))
+            throw new ArgumentOutOfRangeException(nameof(schemaVersion));
+        if (schemaVersion == LegacySchemaVersion && editingRecipe is not null
+            || schemaVersion == CurrentSchemaVersion && editingRecipe is null)
+            throw new ArgumentException("Style profile recipe does not match its schema version.", nameof(editingRecipe));
+        if (id.IsEmpty) throw new ArgumentException("Style profile ID cannot be empty.", nameof(id));
+        if (revisionId.IsEmpty) throw new ArgumentException("Style profile revision ID cannot be empty.", nameof(revisionId));
+        ArgumentNullException.ThrowIfNull(pacing);
+        ArgumentNullException.ThrowIfNull(speech);
+        ArgumentNullException.ThrowIfNull(visual);
+        ArgumentNullException.ThrowIfNull(captions);
+        ArgumentNullException.ThrowIfNull(transitions);
+        ArgumentNullException.ThrowIfNull(audio);
+        ArgumentNullException.ThrowIfNull(provenance);
+        ImmutableArray<StyleProfileProvenance> provenanceItems = provenance.ToImmutableArray();
+        if (provenanceItems.IsDefaultOrEmpty)
+            throw new ArgumentException("At least one provenance entry is required.", nameof(provenance));
+        if (provenanceItems.Any(item => item is null))
+            throw new ArgumentException("Provenance entries cannot be null.", nameof(provenance));
+
+        SchemaVersion = schemaVersion;
+        Id = id;
+        RevisionId = revisionId;
+        Pacing = pacing;
+        Speech = speech;
+        Visual = visual;
+        Captions = captions;
+        Transitions = transitions;
+        Audio = audio;
+        Provenance = provenanceItems;
+        EditingRecipe = editingRecipe;
+        Fingerprint = StyleProfileFingerprint.Compute(this);
+        if (fingerprint is not null && !string.Equals(Fingerprint, fingerprint, StringComparison.Ordinal))
             throw new ArgumentException("Style profile fingerprint does not match its content.", nameof(fingerprint));
     }
 }

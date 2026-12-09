@@ -6,6 +6,7 @@ using Microsoft.Data.Sqlite;
 using VideoFactory.VideoProduction.Application.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
+using VideoFactory.VideoProduction.Domain.Validation;
 
 namespace VideoFactory.VideoProduction.Infrastructure.Storage;
 
@@ -716,8 +717,10 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
         if (!await reader.ReadAsync(cancellationToken))
             return null;
 
-        StyleProfile profile = JsonSerializer.Deserialize<StyleProfile>(reader.GetString(3), JsonOptions)
-            ?? throw new InvalidOperationException("Stored style profile JSON is null.");
+        StyleProfile profile = StyleProfileContractDispatcher.Deserialize(reader.GetString(3))
+            is StyleProfileContractResult.Accepted accepted
+                ? accepted.Profile
+                : throw new InvalidOperationException("Stored style profile JSON is invalid.");
         if (profile.Id.ToString() != reader.GetString(0)
             || profile.RevisionId.ToString() != reader.GetString(1)
             || profile.SchemaVersion != reader.GetInt32(2)

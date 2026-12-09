@@ -1,20 +1,14 @@
 using Microsoft.Data.Sqlite;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using VideoFactory.VideoProduction.Application.Jobs.CreateJob;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
+using VideoFactory.VideoProduction.Domain.Validation;
 
 namespace VideoFactory.VideoProduction.Infrastructure.Storage;
 
 internal static class SqliteJobWriter
 {
-    private static readonly JsonSerializerOptions StyleProfileJsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
-    };
-
     public static async Task<JobCreationStoreResult> CreateAsync(
         SqliteConnection connection,
         SqliteTransaction transaction,
@@ -357,8 +351,10 @@ internal static class SqliteJobWriter
                 || reader.GetInt64(19) != telegramUserId)
                 throw new InvalidOperationException("Stored Job style profile reference is invalid.");
 
-            styleProfile = JsonSerializer.Deserialize<StyleProfile>(reader.GetString(17), StyleProfileJsonOptions)
-                ?? throw new InvalidOperationException("Stored Job style profile JSON is null.");
+            styleProfile = StyleProfileContractDispatcher.Deserialize(reader.GetString(17))
+                is StyleProfileContractResult.Accepted accepted
+                    ? accepted.Profile
+                    : throw new InvalidOperationException("Stored Job style profile JSON is invalid.");
             if (styleProfile.RevisionId != styleProfileRevisionId
                 || !string.Equals(styleProfile.Fingerprint, styleProfileFingerprint, StringComparison.Ordinal)
                 || !string.Equals(reader.GetString(18), styleProfileFingerprint, StringComparison.Ordinal))

@@ -212,6 +212,7 @@ public sealed class SqliteTelegramIntakeStoreTests
         Assert.Equal(firstProfile.Id, restored.StyleProfile?.Id);
         Assert.Equal(firstProfile.RevisionId, restored.StyleProfile?.RevisionId);
         Assert.Equal(firstProfile.Fingerprint, restored.StyleProfile?.Fingerprint);
+        Assert.Equal(firstProfile.EditingRecipe?.RecipeHash, restored.StyleProfile?.EditingRecipe?.RecipeHash);
     }
 
     [Theory]
@@ -438,5 +439,16 @@ public sealed class SqliteTelegramIntakeStoreTests
         new CaptionStyleProfile(new StyleCategory<CaptionLayout>(CaptionLayout.Unknown, 0m)),
         new TransitionStyleProfile(new StyleCategory<TransitionKind>(TransitionKind.Unknown, 0m)),
         new AudioStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown()),
-        [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))]);
+        [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))],
+        EditingRecipe.Create(
+            [new RecipeShot(0m, 0.5m), new RecipeShot(0.5m, 1m)],
+            [new RecipeTransition(1, RecipeTransitionKind.Cut, 1)],
+            new CaptionRecipe(
+                0.1m, 0.7m, 0.8m, 0.2m, 0.04m, CaptionWeight.Bold,
+                "#FFFFFF", "#000000", 0.7m, CaptionBorder.None,
+                CaptionCasing.AsSpoken, CaptionAnimationKind.None, 2),
+            new PaletteRecipe("#000000", "#FFFFFF", "#FF0000"),
+            new HookRecipe(HookTreatment.ProductReveal, 30),
+            [new RecipeEffect(RecipeEffectKind.None, 0m)],
+            [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))]));
 }
