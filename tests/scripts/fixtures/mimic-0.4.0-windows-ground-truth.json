@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "provenance": "Project-authored synthetic FFmpeg media; no user or third-party media.",
+  "units": {
+    "time": "seconds",
+    "motion": "normalized frame displacement",
+    "tempo": "beats per minute"
+  },
+  "tolerances": {
+    "durationSeconds": 0.05,
+    "shotBoundarySeconds": 0.2,
+    "transitionDurationSeconds": 0.2,
+    "beatSeconds": 0.12,
+    "bpm": 5
+  },
+  "fixtures": [
+    {
+      "id": "hard-cuts-motion",
+      "file": "hard-cuts-motion.mp4",
+      "durationSeconds": 6,
+      "shotBoundariesSeconds": [2, 4],
+      "transitions": [
+        { "timeSeconds": 2, "kind": "cut", "durationSeconds": 0 },
+        { "timeSeconds": 4, "kind": "cut", "durationSeconds": 0 }
+      ],
+      "motionProfiles": ["pan", "zoom", "static"],
+      "captionExpectation": "UnavailableOnWindows",
+      "beatPeriodSeconds": 0.5,
+      "bpm": 120
+    },
+    {
+      "id": "transitions-captions",
+      "file": "transitions-captions.mp4",
+      "durationSeconds": 5,
+      "shotBoundariesSeconds": [1.75, 3.25],
+      "transitions": [
+        { "timeSeconds": 1.75, "kind": "dissolve", "durationSeconds": 0.5 },
+        { "timeSeconds": 3.25, "kind": "wipe", "durationSeconds": 0.5, "direction": "left" }
+      ],
+      "motionProfiles": ["static"],
+      "captionExpectation": "UnavailableOnWindows",
+      "beatPeriodSeconds": 0.5,
+      "bpm": 120
+    },
+    {
+      "id": "different-duration",
+      "file": "different-duration.mp4",
+      "durationSeconds": 9,
+      "shotBoundariesSeconds": [],
+      "transitions": [],
+      "motionProfiles": ["static"],
+      "captionExpectation": "UnavailableOnWindows",
+      "beatPeriodSeconds": 0.666667,
+      "bpm": 90
+    }
+  ]
+}

@@ -1,0 +1,110 @@
+{
+  "schemaVersion": 1,
+  "issue": 94,
+  "decision": "AdoptWithLimits",
+  "mimic": {
+    "package": "mimic-reels-mcp",
+    "version": "0.4.0",
+    "gitHead": "25d1e8f7b8a2f98f960aca376d1ec2290a6e9db0",
+    "distIntegrity": "sha512-9qA6Z5Q9xsBkcvJ7lxTvTtSTMRgHJzurLoSdIhOpxEfg+wrHyzjfJ8O721yPxC7vq+17a3c7jUBZRTvA8J6Eag==",
+    "distShasum": "125d9c842423b72031c16a39200849e72925a4b4",
+    "tool": "analyze_reference",
+    "toolSchemaSha256": "cba68e7557b43bff16485a1a14f326328decabaa811f55b3d6dd025e6d3eb265"
+  },
+  "runtime": {
+    "windows": "Microsoft Windows NT 10.0.26300.0",
+    "node": "24.15.0",
+    "npm": "11.12.1",
+    "ffmpeg": "9.0.2-full_build-www.gyan.dev",
+    "mcpProtocol": "2025-03-26",
+    "aubioAvailable": false,
+    "ocrAvailable": false
+  },
+  "fixtures": [
+    {
+      "id": "hard-cuts-motion",
+      "sha256": "384e3fe2860e789952efeb8deee5eddd8940410d2984c7b9adfe1d5c161fdb2d",
+      "durationSeconds": 6,
+      "runs": 3,
+      "elapsedSeconds": [3.2615621, 3.7700646, 3.9356816],
+      "styleSpecSha256": "18b8066db5b2ce2504545ffc162e8336b488b2dcb8a47835e2bc91121e1478bb",
+      "shotBoundaryMeanAbsoluteErrorSeconds": 0,
+      "shotBoundaryMaximumErrorSeconds": 0,
+      "expectedMotion": ["pan", "zoom", "static"],
+      "actualMotion": ["pan", "zoom+pan", "static"],
+      "actualBpm": 120,
+      "captions": "Unavailable"
+    },
+    {
+      "id": "transitions-captions",
+      "sha256": "54704eab14b70ed34b8a458db12df7270279a193ed988a03dc93a76bea6eb103",
+      "durationSeconds": 5,
+      "runs": 3,
+      "elapsedSeconds": [1.7637584, 1.9670713, 1.6968121],
+      "styleSpecSha256": "5d7bb6a903a56dcba0fddff2bc89b8abf0b172831028118fa33834d73386272b",
+      "expectedTransitions": ["dissolve", "wipe-left"],
+      "actualTransitions": [],
+      "missedTransitionCount": 2,
+      "actualMotion": ["pan"],
+      "actualBpm": 120,
+      "captions": "Unavailable"
+    },
+    {
+      "id": "different-duration",
+      "sha256": "e41fa725d00bac1ed35885bacf05538c715478a484719bed635044885f3e21a4",
+      "durationSeconds": 9,
+      "runs": 3,
+      "elapsedSeconds": [2.0805226, 1.8367413, 1.7282315],
+      "styleSpecSha256": "84495236c770c43f62b03f3ce87b755162710449a954de8777a6adf034cd32d7",
+      "shotBoundaryMeanAbsoluteErrorSeconds": 0,
+      "expectedMotion": ["static"],
+      "actualMotion": ["static"],
+      "actualBpm": 90,
+      "captions": "Unavailable"
+    }
+  ],
+  "repeatability": {
+    "matchingStyleSpecRuns": 9,
+    "totalRuns": 9,
+    "ratio": 1.0,
+    "elapsedSecondsMinimum": 1.6968121,
+    "elapsedSecondsMean": 2.4489384,
+    "elapsedSecondsMaximum": 3.9356816
+  },
+  "timeout": {
+    "configuredMilliseconds": 1,
+    "observedSeconds": 0.5100284,
+    "outcome": "TimedOut",
+    "remainingMimicProcesses": 0,
+    "processTreeTestedWithSpawnedChild": true
+  },
+  "allowedFutureFields": {
+    "styleProfileV3": [
+      "analysis duration, width, height and fps as provenance metadata",
+      "hard-cut shot boundaries",
+      "coarse motion category for an already isolated hard-cut shot",
+      "BPM",
+      "captions availability state Unavailable"
+    ],
+    "editPlanV6": [
+      "hard-cut boundaries",
+      "allowlisted motion preset selected from coarse motion category"
+    ],
+    "styleSimilarityV1": [
+      "duration delta",
+      "hard-cut boundary error",
+      "coarse per-shot motion category match",
+      "BPM delta",
+      "coverage and skipped metric reasons"
+    ]
+  },
+  "excludedFutureFields": [
+    "raw source paths",
+    "soft transition kind, duration and direction",
+    "exact motion scale, pan vector and easing",
+    "raw beat timestamps",
+    "caption text, geometry, size and casing on Windows",
+    "overlay changes",
+    "arbitrary Recipe, scaffold, render or TSX fields"
+  ]
+}
