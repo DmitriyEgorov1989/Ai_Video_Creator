@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 3,
+  "id": "11111111111111111111111111111111",
+  "revisionId": "22222222222222222222222222222222",
+  "pacing": {
+    "durationMilliseconds": { "status": "Known", "value": 6000, "confidenceFraction": 1 },
+    "shotCount": { "status": "Known", "value": 3, "confidenceFraction": 1 },
+    "cutsPerMinute": { "status": "Known", "value": 20, "confidenceFraction": 1 },
+    "medianShotDurationMilliseconds": { "status": "Known", "value": 2000, "confidenceFraction": 1 },
+    "shotDurationP25Milliseconds": { "status": "Known", "value": 2000, "confidenceFraction": 1 },
+    "shotDurationP75Milliseconds": { "status": "Known", "value": 2000, "confidenceFraction": 1 },
+    "openingShotDurationMilliseconds": { "status": "Known", "value": 2000, "confidenceFraction": 1 }
+  },
+  "speech": {
+    "speechRatioFraction": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "medianPauseDurationMilliseconds": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "wordsPerMinute": { "status": "Unknown", "value": null, "confidenceFraction": 0 }
+  },
+  "visual": {
+    "motion": { "value": "Medium", "confidenceFraction": 1 },
+    "exposure": { "value": "Unknown", "confidenceFraction": 0 },
+    "palette": { "value": "Unknown", "confidenceFraction": 0 },
+    "hook": { "value": "Unknown", "confidenceFraction": 0 }
+  },
+  "captions": { "layout": { "value": "Unknown", "confidenceFraction": 0 } },
+  "transitions": { "dominantKind": { "value": "Cut", "confidenceFraction": 1 } },
+  "audio": {
+    "targetLoudnessLufs": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "maximumTruePeakDbtp": { "status": "Unknown", "value": null, "confidenceFraction": 0 }
+  },
+  "provenance": [
+    { "analyzerId": "mimic-reels-mcp", "analyzerVersion": "0.4.0", "referenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+  ],
+  "referenceAnalysis": {
+    "metadata": {
+      "durationMilliseconds": 6000,
+      "width": 360,
+      "height": 640,
+      "frameRate": { "numerator": 30, "denominator": 1 }
+    },
+    "shots": [
+      { "startFraction": 0, "endFraction": 0.333333, "motion": "Pan" },
+      { "startFraction": 0.333333, "endFraction": 0.666667, "motion": "ZoomPan" },
+      { "startFraction": 0.666667, "endFraction": 1, "motion": "Static" }
+    ],
+    "beatsPerMinute": { "status": "Known", "value": 120, "confidenceFraction": 1 },
+    "captions": { "status": "Unavailable", "reason": "WindowsOcrUnavailable" }
+  },
+  "fingerprint": "def6571fed7183ff9cb82457a00ea670cba27933d4818a95b0761f765d9c8022"
+}

@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "styleProfile": { "id": "11111111111111111111111111111111", "revisionId": "22222222222222222222222222222222", "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  "renderedArtifactSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "scoreFraction": 0.1,
+  "coverageFraction": 0.75,
+  "metrics": {
+    "duration": { "status": "Measured", "scoreFraction": 0.9, "measurement": { "deltaMilliseconds": 120 } },
+    "hardCuts": { "status": "Measured", "scoreFraction": 0.7, "measurement": { "meanAbsoluteErrorMilliseconds": 45, "comparedBoundaryCount": 2 } },
+    "motion": { "status": "Skipped", "reason": "InsufficientComparableData" },
+    "bpm": { "status": "Measured", "scoreFraction": 0.8, "measurement": { "deltaBeatsPerMinute": 3.5 } }
+  }
+}

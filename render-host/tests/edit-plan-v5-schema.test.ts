@@ -17,7 +17,7 @@ async function loadJson(fileName: string): Promise<any> {
 
 async function createContractValidator(): Promise<{ajv: AjvInstance; renderSchema: unknown}> {
   const ajv = new Ajv2020({allErrors: true});
-  for (const name of ["edit-plan.schema.json", "edit-plan.v2.schema.json", "edit-plan.v3.schema.json", "edit-plan.v4.schema.json", "edit-plan.v5.schema.json"]) {
+  for (const name of ["edit-plan.schema.json", "edit-plan.v2.schema.json", "edit-plan.v3.schema.json", "edit-plan.v4.schema.json", "edit-plan.v5.schema.json", "edit-plan.v6.schema.json"]) {
     ajv.addSchema(await loadJson(name));
   }
   return {ajv, renderSchema: await loadJson("render-request.schema.json")};

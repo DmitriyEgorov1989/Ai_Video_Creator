@@ -1,0 +1,113 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-video-factory.local/contracts/style-profile.v3.schema.json",
+  "title": "StyleProfileV3",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "revisionId", "pacing", "speech", "visual", "captions", "transitions", "audio", "provenance", "referenceAnalysis", "fingerprint"],
+  "properties": {
+    "schemaVersion": { "const": 3 },
+    "id": { "$ref": "style-profile.v2.schema.json#/$defs/id" },
+    "revisionId": { "$ref": "style-profile.v2.schema.json#/$defs/id" },
+    "pacing": { "$ref": "style-profile.v2.schema.json#/properties/pacing" },
+    "speech": { "$ref": "style-profile.v2.schema.json#/properties/speech" },
+    "visual": { "$ref": "style-profile.v2.schema.json#/properties/visual" },
+    "captions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["layout"],
+      "properties": {
+        "layout": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value", "confidenceFraction"],
+          "properties": {
+            "value": { "const": "Unknown" },
+            "confidenceFraction": { "const": 0 }
+          }
+        }
+      }
+    },
+    "transitions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["dominantKind"],
+      "properties": {
+        "dominantKind": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["value", "confidenceFraction"],
+          "properties": {
+            "value": { "const": "Cut" },
+            "confidenceFraction": { "$ref": "#/$defs/fraction" }
+          }
+        }
+      }
+    },
+    "audio": { "$ref": "style-profile.v2.schema.json#/properties/audio" },
+    "provenance": { "$ref": "style-profile.v2.schema.json#/$defs/provenanceList" },
+    "referenceAnalysis": { "$ref": "#/$defs/referenceAnalysis" },
+    "fingerprint": { "$ref": "style-profile.v2.schema.json#/$defs/hash" }
+  },
+  "$defs": {
+    "fraction": { "type": "number", "minimum": 0, "maximum": 1 },
+    "referenceAnalysis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["metadata", "shots", "beatsPerMinute", "captions"],
+      "properties": {
+        "metadata": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["durationMilliseconds", "width", "height", "frameRate"],
+          "properties": {
+            "durationMilliseconds": { "type": "integer", "minimum": 1 },
+            "width": { "type": "integer", "minimum": 1 },
+            "height": { "type": "integer", "minimum": 1 },
+            "frameRate": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["numerator", "denominator"],
+              "properties": {
+                "numerator": { "type": "integer", "minimum": 1 },
+                "denominator": { "type": "integer", "minimum": 1 }
+              }
+            }
+          }
+        },
+        "shots": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["startFraction", "endFraction", "motion"],
+            "properties": {
+              "startFraction": { "$ref": "#/$defs/fraction" },
+              "endFraction": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+              "motion": { "enum": ["Unknown", "Static", "Pan", "Zoom", "ZoomPan"] }
+            }
+          }
+        },
+        "beatsPerMinute": {
+          "allOf": [
+            { "$ref": "style-profile.v2.schema.json#/$defs/nonNegativeMetric" },
+            {
+              "if": { "type": "object", "properties": { "status": { "const": "Known" } } },
+              "then": { "type": "object", "properties": { "value": { "type": "number", "exclusiveMinimum": 0 } } }
+            }
+          ]
+        },
+        "captions": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["status", "reason"],
+          "properties": {
+            "status": { "const": "Unavailable" },
+            "reason": { "const": "WindowsOcrUnavailable" }
+          }
+        }
+      }
+    }
+  }
+}

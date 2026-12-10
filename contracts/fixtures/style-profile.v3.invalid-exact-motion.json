@@ -1,0 +1,48 @@
+{
+  "schemaVersion": 3,
+  "id": "11111111111111111111111111111111",
+  "revisionId": "22222222222222222222222222222222",
+  "pacing": {
+    "durationMilliseconds": { "status": "Known", "value": 6000, "confidenceFraction": 1 },
+    "shotCount": { "status": "Known", "value": 1, "confidenceFraction": 1 },
+    "cutsPerMinute": { "status": "Known", "value": 0, "confidenceFraction": 1 },
+    "medianShotDurationMilliseconds": { "status": "Known", "value": 6000, "confidenceFraction": 1 },
+    "shotDurationP25Milliseconds": { "status": "Known", "value": 6000, "confidenceFraction": 1 },
+    "shotDurationP75Milliseconds": { "status": "Known", "value": 6000, "confidenceFraction": 1 },
+    "openingShotDurationMilliseconds": { "status": "Known", "value": 6000, "confidenceFraction": 1 }
+  },
+  "speech": {
+    "speechRatioFraction": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "medianPauseDurationMilliseconds": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "wordsPerMinute": { "status": "Unknown", "value": null, "confidenceFraction": 0 }
+  },
+  "visual": {
+    "motion": { "value": "Medium", "confidenceFraction": 1 },
+    "exposure": { "value": "Unknown", "confidenceFraction": 0 },
+    "palette": { "value": "Unknown", "confidenceFraction": 0 },
+    "hook": { "value": "Unknown", "confidenceFraction": 0 }
+  },
+  "captions": { "layout": { "value": "Unknown", "confidenceFraction": 0 } },
+  "transitions": { "dominantKind": { "value": "Cut", "confidenceFraction": 1 } },
+  "audio": {
+    "targetLoudnessLufs": { "status": "Unknown", "value": null, "confidenceFraction": 0 },
+    "maximumTruePeakDbtp": { "status": "Unknown", "value": null, "confidenceFraction": 0 }
+  },
+  "provenance": [
+    { "analyzerId": "mimic-reels-mcp", "analyzerVersion": "0.4.0", "referenceSha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" }
+  ],
+  "referenceAnalysis": {
+    "metadata": {
+      "durationMilliseconds": 6000,
+      "width": 360,
+      "height": 640,
+      "frameRate": { "numerator": 30, "denominator": 1 }
+    },
+    "shots": [
+      { "startFraction": 0, "endFraction": 1, "motion": "Pan", "panX": 0.25, "scaleTo": 1.2 }
+    ],
+    "beatsPerMinute": { "status": "Known", "value": 120, "confidenceFraction": 1 },
+    "captions": { "status": "Unavailable", "reason": "WindowsOcrUnavailable" }
+  },
+  "fingerprint": "0000000000000000000000000000000000000000000000000000000000000000"
+}

@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-video-factory.local/contracts/style-similarity.v1.schema.json",
+  "title": "StyleSimilarityV1",
+  "description": "coverageFraction is the fraction of the four equally weighted metrics whose status is Measured. scoreFraction is the arithmetic mean of the Measured metric scoreFraction values. Acceptance thresholds are intentionally outside this contract.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "styleProfile", "renderedArtifactSha256", "scoreFraction", "coverageFraction", "metrics"],
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "styleProfile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "revisionId", "fingerprint"],
+      "properties": {
+        "id": { "type": "string", "pattern": "^(?!0{32}$)[0-9a-f]{32}$" },
+        "revisionId": { "type": "string", "pattern": "^(?!0{32}$)[0-9a-f]{32}$" },
+        "fingerprint": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "renderedArtifactSha256": { "$ref": "#/$defs/sha256" },
+    "scoreFraction": { "$ref": "#/$defs/fraction" },
+    "coverageFraction": { "$ref": "#/$defs/fraction" },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["duration", "hardCuts", "motion", "bpm"],
+      "properties": {
+        "duration": { "$ref": "#/$defs/durationOutcome" },
+        "hardCuts": { "$ref": "#/$defs/hardCutsOutcome" },
+        "motion": { "$ref": "#/$defs/motionOutcome" },
+        "bpm": { "$ref": "#/$defs/bpmOutcome" }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "fraction": { "type": "number", "minimum": 0, "maximum": 1 },
+    "skipped": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["status", "reason"],
+      "properties": {
+        "status": { "const": "Skipped" },
+        "reason": { "enum": ["ReferenceMetricUnavailable", "RenderedMetricUnavailable", "InsufficientComparableData"] }
+      }
+    },
+    "durationOutcome": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "scoreFraction", "measurement"],
+          "properties": {
+            "status": { "const": "Measured" },
+            "scoreFraction": { "$ref": "#/$defs/fraction" },
+            "measurement": { "type": "object", "additionalProperties": false, "required": ["deltaMilliseconds"], "properties": { "deltaMilliseconds": { "type": "number", "minimum": 0 } } }
+          }
+        },
+        { "$ref": "#/$defs/skipped" }
+      ]
+    },
+    "hardCutsOutcome": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "scoreFraction", "measurement"],
+          "properties": {
+            "status": { "const": "Measured" },
+            "scoreFraction": { "$ref": "#/$defs/fraction" },
+            "measurement": { "type": "object", "additionalProperties": false, "required": ["meanAbsoluteErrorMilliseconds", "comparedBoundaryCount"], "properties": { "meanAbsoluteErrorMilliseconds": { "type": "number", "minimum": 0 }, "comparedBoundaryCount": { "type": "integer", "minimum": 1 } } }
+          }
+        },
+        { "$ref": "#/$defs/skipped" }
+      ]
+    },
+    "motionOutcome": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "scoreFraction", "measurement"],
+          "properties": {
+            "status": { "const": "Measured" },
+            "scoreFraction": { "$ref": "#/$defs/fraction" },
+            "measurement": { "type": "object", "additionalProperties": false, "required": ["matchedShotCount", "comparedShotCount"], "properties": { "matchedShotCount": { "type": "integer", "minimum": 0 }, "comparedShotCount": { "type": "integer", "minimum": 1 } } }
+          }
+        },
+        { "$ref": "#/$defs/skipped" }
+      ]
+    },
+    "bpmOutcome": {
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["status", "scoreFraction", "measurement"],
+          "properties": {
+            "status": { "const": "Measured" },
+            "scoreFraction": { "$ref": "#/$defs/fraction" },
+            "measurement": { "type": "object", "additionalProperties": false, "required": ["deltaBeatsPerMinute"], "properties": { "deltaBeatsPerMinute": { "type": "number", "minimum": 0 } } }
+          }
+        },
+        { "$ref": "#/$defs/skipped" }
+      ]
+    }
+  }
+}

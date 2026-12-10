@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 6,
+  "jobId": "job-1",
+  "variantId": "variant-1",
+  "revisionId": "revision-1",
+  "analysisRevisionId": "analysis-1",
+  "output": { "width": 1080, "height": 1920, "frameRate": { "numerator": 30, "denominator": 1 }, "durationFrames": 60 },
+  "sources": [{ "originalAssetId": "original-1", "masterAssetId": "master-1", "durationMicroseconds": 2000000 }],
+  "video": { "clips": [{ "sourceAssetId": "master-1", "source": { "startMicroseconds": 0, "endMicroseconds": 2000000 }, "master": { "startMicroseconds": 0, "endMicroseconds": 2000000 }, "output": { "startFrame": 0, "endFrame": 60 }, "crop": { "preset": "fill", "focalX": 0.5, "focalY": 0.5, "zoom": 1 }, "effects": [] }] },
+  "effects": [],
+  "captions": { "words": [] },
+  "audio": { "sourceGain": 1 },
+  "skills": [
+    { "id": "multi-clip-director", "version": "1.0.0", "status": "applied", "reasons": [] },
+    { "id": "semantic-story", "version": "1.0.0", "status": "applied", "reasons": [] },
+    { "id": "hook-builder", "version": "1.0.0", "status": "applied", "reasons": [] },
+    { "id": "smart-cut", "version": "1.0.0", "status": "applied", "reasons": [] },
+    { "id": "best-shot", "version": "1.0.0", "status": "applied", "reasons": [] },
+    { "id": "pacing-director", "version": "1.0.0", "status": "applied", "reasons": [] },
+    { "id": "speech-tightening", "version": "1.0.0", "status": "unavailable", "reasons": [] },
+    { "id": "caption-director", "version": "1.0.0", "status": "applied", "reasons": [] },
+    { "id": "visual-director", "version": "1.0.0", "status": "applied", "reasons": [] },
+    { "id": "smart-reframe", "version": "1.0.0", "status": "applied", "reasons": [] },
+    { "id": "audio-director", "version": "1.0.0", "status": "applied", "reasons": [] }
+  ],
+  "styleProfile": { "id": "11111111111111111111111111111111", "revisionId": "22222222222222222222222222222222", "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "provenance": [{ "analyzerId": "local-style-reference", "analyzerVersion": "1.0.0", "referenceSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }] },
+  "presentation": { "palette": "Warm", "captions": { "layout": "LowerThird", "preset": "emphasis" }, "transition": { "kind": "Dissolve", "durationFrames": 6 }, "zoom": { "amount": 0.1 } },
+  "styleExecution": {
+    "hardCutFrames": [],
+    "shots": [
+      { "output": { "startFrame": 0, "endFrame": 60 }, "motionPreset": "subtle-pan", "scaleTo": 1.1, "panX": 0.2, "panY": 0, "easing": "linear", "path": "C:/motion.tsx", "code": "export default null", "tsx": "<Component />" }
+    ]
+  }
+}

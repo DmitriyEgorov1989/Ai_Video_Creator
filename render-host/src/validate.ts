@@ -75,11 +75,11 @@ function validatePlan(value: unknown, issues: ValidationIssue[]): boolean {
     return false;
   }
 
-  if (value.schemaVersion === 2 || value.schemaVersion === 3 || value.schemaVersion === 4 || value.schemaVersion === 5) {
+  if ([2, 3, 4, 5, 6].includes(Number(value.schemaVersion))) {
     validatePlanV2(value, issues);
     return issues.length === 0;
   }
-  if (value.schemaVersion !== 1) issues.push(issue("schema_version", "plan.schemaVersion", "Only schema versions 1, 2, 3, 4 and 5 are supported."));
+  if (value.schemaVersion !== 1) issues.push(issue("schema_version", "plan.schemaVersion", "Only schema versions 1 through 6 are supported."));
   for (const name of ["jobId", "variantId", "revisionId", "analysisRevisionId"]) requiredString(value[name], `plan.${name}`, issues);
   if (!Number.isInteger(value.seed)) issues.push(issue("seed_invalid", "plan.seed", "Seed must be an integer."));
   if (value.template !== "dynamic") issues.push(issue("template_unknown", "plan.template", "Only the dynamic template is supported."));
@@ -172,7 +172,7 @@ function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[
     duration = typeof output.durationFrames === "number" ? output.durationFrames : 0;
   }
   const sourceDurations = new Map<string, number>();
-  if (value.schemaVersion === 3 || value.schemaVersion === 4 || value.schemaVersion === 5) {
+  if ([3, 4, 5, 6].includes(Number(value.schemaVersion))) {
     const sources = value.sources;
     if (!Array.isArray(sources) || sources.length === 0) {
       issues.push(issue("source_invalid", "plan.sources", "At least one source identity is required."));
@@ -214,7 +214,7 @@ function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[
       const sourceAssetValid = requiredString(clip.sourceAssetId, `${path}.sourceAssetId`, issues);
       validSourceRange(clip.source, `${path}.source`, issues);
       const masterRangeValid = validSourceRange(clip.master, `${path}.master`, issues);
-      if ((value.schemaVersion === 3 || value.schemaVersion === 4 || value.schemaVersion === 5) && sourceAssetValid) {
+      if ([3, 4, 5, 6].includes(Number(value.schemaVersion)) && sourceAssetValid) {
         const sourceDuration = sourceDurations.get(clip.sourceAssetId as string);
         if (sourceDuration === undefined) {
           issues.push(issue("source_unknown", `${path}.sourceAssetId`, "Clip must reference a declared Master source."));
@@ -350,14 +350,62 @@ function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[
     }
   }
   if (!Array.isArray(value.skills)) issues.push(issue("skills_invalid", "plan.skills", "Applied skills must be an array."));
-  else if (value.schemaVersion === 4 || value.schemaVersion === 5) validateV4Skills(value.skills, issues);
+  else if ([4, 5, 6].includes(Number(value.schemaVersion))) validateV4Skills(value.skills, issues);
   if (value.profile !== undefined && value.profile !== "instagram-reels") issues.push(issue("enum_unknown", "plan.profile", "Unknown output profile."));
   if (value.style !== undefined && (!isRecord(value.style)
     || !["auto", "expert-clean", "dynamic-viral", "cinematic", "premium-ads"].includes(String(value.style.requested))
     || !["expert-clean", "dynamic-viral", "cinematic", "premium-ads"].includes(String(value.style.resolved)))) {
     issues.push(issue("enum_unknown", "plan.style", "Unknown requested or resolved style."));
   }
-  if (value.schemaVersion === 5) validateV5Presentation(value, issues);
+  if (value.schemaVersion === 5 || value.schemaVersion === 6) validateV5Presentation(value, issues);
+  if (value.schemaVersion === 6) validateV6StyleExecution(value, duration, issues);
+}
+
+function validateV6StyleExecution(value: Record<string, unknown>, duration: number, issues: ValidationIssue[]): void {
+  const execution = value.styleExecution;
+  if (!closedObject(execution, "plan.styleExecution", ["hardCutFrames", "shots"], issues)) return;
+  const hardCutFrames: number[] = [];
+  if (!Array.isArray(execution.hardCutFrames)) {
+    issues.push(issue("style_execution_hard_cuts_invalid", "plan.styleExecution.hardCutFrames", "Hard cuts must be an array of increasing interior frames."));
+  } else {
+    let previous = 0;
+    execution.hardCutFrames.forEach((frame, index) => {
+      if (!Number.isInteger(frame) || Number(frame) <= previous || Number(frame) >= duration) {
+        issues.push(issue("style_execution_hard_cuts_invalid", `plan.styleExecution.hardCutFrames[${index}]`, "Hard cuts must be strictly increasing interior output frames."));
+      } else {
+        hardCutFrames.push(Number(frame));
+      }
+      previous = Number(frame);
+    });
+  }
+
+  if (!Array.isArray(execution.shots) || execution.shots.length === 0) {
+    issues.push(issue("style_execution_shots_invalid", "plan.styleExecution.shots", "At least one style shot is required."));
+    return;
+  }
+  let expectedStart = 0;
+  const shotBoundaries: number[] = [];
+  execution.shots.forEach((shot, index) => {
+    const path = `plan.styleExecution.shots[${index}]`;
+    if (!closedObject(shot, path, ["output", "motionPreset"], issues)) return;
+    if (!validRange(shot.output, `${path}.output`, duration, issues)) return;
+    if (shot.output.startFrame !== expectedStart) issues.push(issue("style_execution_shots_not_contiguous", `${path}.output`, "Style shots must be contiguous."));
+    expectedStart = shot.output.endFrame;
+    if (shot.output.endFrame < duration) shotBoundaries.push(shot.output.endFrame);
+    if (!["static", "subtle-pan", "subtle-zoom", "subtle-zoom-pan"].includes(String(shot.motionPreset))) {
+      issues.push(issue("style_execution_motion_preset_invalid", `${path}.motionPreset`, "Unknown motion preset."));
+    }
+  });
+  if (expectedStart !== duration) issues.push(issue("style_execution_duration_mismatch", "plan.styleExecution.shots", "Style shots must cover the output duration."));
+  if (hardCutFrames.length !== shotBoundaries.length || hardCutFrames.some((frame, index) => frame !== shotBoundaries[index])) {
+    issues.push(issue("style_execution_boundaries_mismatch", "plan.styleExecution", "Hard cuts must match the interior style shot boundaries."));
+  }
+}
+
+export function validateRenderExecution(request: RenderRequest): ValidationIssue[] {
+  return request.schemaVersion === 2 && request.plan.schemaVersion === 6
+    ? [issue("plan_execution_unsupported", "plan.schemaVersion", "Edit Plan V6 execution is not implemented by this renderer.")]
+    : [];
 }
 
 function closedObject(
@@ -478,8 +526,8 @@ export function validateRenderRequest(value: unknown): ValidationIssue[] {
   }
   validatePlan(value.plan, issues);
   if (isRecord(value.plan)) {
-    if ((value.schemaVersion === 2) !== (value.plan.schemaVersion === 3 || value.plan.schemaVersion === 4 || value.plan.schemaVersion === 5)) {
-      issues.push(issue("contract_version_mismatch", "plan.schemaVersion", "RenderRequest V2 requires Edit Plan V3, V4 or V5; legacy plans require RenderRequest V1."));
+    if ((value.schemaVersion === 2) !== [3, 4, 5, 6].includes(Number(value.plan.schemaVersion))) {
+      issues.push(issue("contract_version_mismatch", "plan.schemaVersion", "RenderRequest V2 requires Edit Plan V3 through V6; legacy plans require RenderRequest V1."));
     }
     if (value.plan.jobId !== value.jobId) {
       issues.push(issue("plan_job_id_mismatch", "plan.jobId", "Plan jobId must match the render request jobId."));

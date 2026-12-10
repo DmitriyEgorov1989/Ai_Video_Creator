@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "styleProfile": { "id": "11111111111111111111111111111111", "revisionId": "22222222222222222222222222222222", "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "sourcePath": "C:/reference.mp4" },
+  "renderedArtifactSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "scoreFraction": 1,
+  "coverageFraction": 1,
+  "metrics": {
+    "duration": { "status": "Measured", "scoreFraction": 1, "measurement": { "deltaMilliseconds": 0 } },
+    "hardCuts": { "status": "Measured", "scoreFraction": 1, "measurement": { "meanAbsoluteErrorMilliseconds": 0, "comparedBoundaryCount": 1, "rawBoundaries": [20] } },
+    "motion": { "status": "Measured", "scoreFraction": 1, "measurement": { "matchedShotCount": 1, "comparedShotCount": 1 } },
+    "bpm": { "status": "Measured", "scoreFraction": 1, "measurement": { "deltaBeatsPerMinute": 0 } }
+  }
+}

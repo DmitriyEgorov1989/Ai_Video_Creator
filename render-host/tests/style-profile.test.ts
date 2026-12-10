@@ -7,7 +7,10 @@ import {fileURLToPath} from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 type Validate = ((value: unknown) => boolean) & {errors?: unknown};
-type AjvConstructor = new (options: {allErrors: boolean}) => {compile: (schema: unknown) => Validate};
+type AjvConstructor = new (options: {allErrors: boolean}) => {
+  addSchema: (schema: unknown) => void;
+  compile: (schema: unknown) => Validate;
+};
 const Ajv2020 = createRequire(import.meta.url)("ajv/dist/2020.js").default as AjvConstructor;
 
 async function loadJson(fileName: string): Promise<unknown> {
@@ -77,4 +80,25 @@ test("style profile V2 schema requires caption recipe and validates hash shape o
 
   assert.equal(validate(missingCaption), false);
   assert.equal(validate(mismatchedHash), true, JSON.stringify(validate.errors));
+});
+
+test("style profile V3 schema accepts owned measurements and rejects exact motion", async () => {
+  const ajv = new Ajv2020({allErrors: true});
+  ajv.addSchema(await loadJson("style-profile.v2.schema.json"));
+  const validate = ajv.compile(await loadJson("style-profile.v3.schema.json"));
+
+  assert.equal(
+    validate(await loadJson("fixtures/style-profile.v3.valid.json")),
+    true,
+    JSON.stringify(validate.errors),
+  );
+  assert.equal(validate(await loadJson("fixtures/style-profile.v3.invalid-exact-motion.json")), false);
+
+  const softTransition = await loadJson("fixtures/style-profile.v3.valid.json") as any;
+  softTransition.transitions.dominantKind.value = "Dissolve";
+  assert.equal(validate(softTransition), false);
+
+  const measuredCaptions = await loadJson("fixtures/style-profile.v3.valid.json") as any;
+  measuredCaptions.captions.layout = {value: "FullFrame", confidenceFraction: 1};
+  assert.equal(validate(measuredCaptions), false);
 });

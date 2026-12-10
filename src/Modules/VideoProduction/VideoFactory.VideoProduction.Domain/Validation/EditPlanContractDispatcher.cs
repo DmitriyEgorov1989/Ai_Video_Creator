@@ -26,7 +26,7 @@ public static class EditPlanContractDispatcher
         "visual-director", "smart-reframe", "audio-director"
     };
 
-    /// <summary>Проверяет JSON-документ V1, V2, V3, V4 или V5.</summary>
+    /// <summary>Проверяет JSON-документ V1, V2, V3, V4, V5 или V6.</summary>
     /// <param name="document">JSON-документ монтажного плана; не может быть <see langword="null"/>.</param>
     /// <returns>Результат dispatch с диагностикой ошибок.</returns>
     public static EditPlanContractDispatch Dispatch(JsonElement document)
@@ -50,6 +50,7 @@ public static class EditPlanContractDispatcher
             3 => ValidateV3(document),
             4 => ValidateV4(document),
             5 => ValidateV5(document),
+            6 => ValidateV6(document),
             _ => new(schemaVersion, EditPlanContractStatus.UnsupportedVersion,
                 [new ValidationIssue("plan.schema_version_unsupported", "schemaVersion", "Unsupported edit plan schema version.")])
         };
@@ -364,6 +365,100 @@ public static class EditPlanContractDispatcher
         ValidateV5StyleProfile(document, issues);
         ValidateV5Presentation(document, issues);
         return new(5, issues.Count == 0 ? EditPlanContractStatus.Accepted : EditPlanContractStatus.Invalid, issues);
+    }
+
+    private static EditPlanContractDispatch ValidateV6(JsonElement document)
+    {
+        List<ValidationIssue> issues = [.. ValidateV5(document).Issues];
+        int duration = document.TryGetProperty("output", out JsonElement output)
+            ? PositiveInt(output, "durationFrames", "output.durationFrames", issues)
+            : 0;
+        if (!document.TryGetProperty("styleExecution", out JsonElement execution)
+            || execution.ValueKind != JsonValueKind.Object)
+        {
+            issues.Add(new ValidationIssue("style_execution.required", "styleExecution", "Style execution is required."));
+            return new(6, EditPlanContractStatus.Invalid, issues);
+        }
+
+        ValidateClosedProperties(execution, "styleExecution", new[] { "hardCutFrames", "shots" }, issues);
+        List<int> hardCutFrames = [];
+        if (!execution.TryGetProperty("hardCutFrames", out JsonElement hardCuts)
+            || hardCuts.ValueKind != JsonValueKind.Array)
+        {
+            issues.Add(new ValidationIssue("style_execution.hard_cuts_invalid", "styleExecution.hardCutFrames", "Hard cuts must be an array of increasing interior frames."));
+        }
+        else
+        {
+            int previous = 0;
+            foreach (JsonElement frame in hardCuts.EnumerateArray())
+            {
+                int number = 0;
+                if (frame.ValueKind != JsonValueKind.Number
+                    || !frame.TryGetInt32(out number)
+                    || number <= previous
+                    || number >= duration)
+                    issues.Add(new ValidationIssue("style_execution.hard_cuts_invalid", "styleExecution.hardCutFrames", "Hard cuts must be strictly increasing interior output frames."));
+                else
+                    hardCutFrames.Add(number);
+                previous = number;
+            }
+        }
+
+        if (!execution.TryGetProperty("shots", out JsonElement shots)
+            || shots.ValueKind != JsonValueKind.Array
+            || shots.GetArrayLength() == 0)
+        {
+            issues.Add(new ValidationIssue("style_execution.shots_invalid", "styleExecution.shots", "At least one style shot is required."));
+        }
+        else
+        {
+            int expectedStart = 0;
+            List<int> shotBoundaries = [];
+            foreach (JsonElement shot in shots.EnumerateArray())
+            {
+                if (shot.ValueKind != JsonValueKind.Object)
+                {
+                    issues.Add(new ValidationIssue("style_execution.shots_invalid", "styleExecution.shots", "Each style shot must be an object."));
+                    continue;
+                }
+                ValidateClosedProperties(shot, "styleExecution.shots", new[] { "output", "motionPreset" }, issues);
+                if (!shot.TryGetProperty("output", out JsonElement range))
+                {
+                    issues.Add(new ValidationIssue("style_execution.shots_invalid", "styleExecution.shots.output", "A shot output range is required."));
+                    continue;
+                }
+                int start = PositiveOrZeroInt(range, "startFrame", "styleExecution.shots.output.startFrame", issues);
+                int end = PositiveInt(range, "endFrame", "styleExecution.shots.output.endFrame", issues);
+                if (start != expectedStart)
+                    issues.Add(new ValidationIssue("style_execution.shots_not_contiguous", "styleExecution.shots", "Style shots must be contiguous."));
+                if (end <= start || end > duration)
+                    issues.Add(new ValidationIssue("style_execution.shots_invalid", "styleExecution.shots.output", "Shot output must be inside the plan duration."));
+                expectedStart = end;
+                if (end < duration)
+                    shotBoundaries.Add(end);
+                if (!HasKnownString(shot, "motionPreset", "static", "subtle-pan", "subtle-zoom", "subtle-zoom-pan"))
+                    issues.Add(new ValidationIssue("style_execution.motion_preset_invalid", "styleExecution.shots.motionPreset", "Unknown motion preset."));
+            }
+            if (expectedStart != duration)
+                issues.Add(new ValidationIssue("style_execution.duration_mismatch", "styleExecution.shots", "Style shots must cover the output duration."));
+            if (!hardCutFrames.SequenceEqual(shotBoundaries))
+                issues.Add(new ValidationIssue("style_execution.boundaries_mismatch", "styleExecution", "Hard cuts must match the interior style shot boundaries."));
+        }
+
+        return new(6, issues.Count == 0 ? EditPlanContractStatus.Accepted : EditPlanContractStatus.Invalid, issues);
+    }
+
+    private static void ValidateClosedProperties(
+        JsonElement value,
+        string path,
+        IReadOnlyCollection<string> allowed,
+        List<ValidationIssue> issues)
+    {
+        foreach (JsonProperty property in value.EnumerateObject())
+        {
+            if (!allowed.Contains(property.Name))
+                issues.Add(new ValidationIssue("style_execution.property_forbidden", $"{path}.{property.Name}", "Unknown paths, code and exact motion fields are forbidden."));
+        }
     }
 
     private static void ValidateV5StyleProfile(JsonElement document, List<ValidationIssue> issues)

@@ -39,10 +39,47 @@ internal static class StyleProfileFingerprint
             writer.WriteEndArray();
             if (profile.EditingRecipe is not null)
                 writer.WriteString("editingRecipeHash", profile.EditingRecipe.RecipeHash);
+            if (profile.ReferenceAnalysis is not null)
+                WriteReferenceAnalysis(writer, profile.ReferenceAnalysis);
             writer.WriteEndObject();
         }
 
         return Convert.ToHexStringLower(SHA256.HashData(payload.ToArray()));
+    }
+
+    private static void WriteReferenceAnalysis(Utf8JsonWriter writer, ReferenceStyleAnalysis analysis)
+    {
+        writer.WritePropertyName("referenceAnalysis");
+        writer.WriteStartObject();
+        writer.WritePropertyName("metadata");
+        writer.WriteStartObject();
+        writer.WriteNumber("durationMilliseconds", analysis.Metadata.DurationMilliseconds);
+        writer.WriteNumber("width", analysis.Metadata.Width);
+        writer.WriteNumber("height", analysis.Metadata.Height);
+        writer.WritePropertyName("frameRate");
+        writer.WriteStartObject();
+        writer.WriteNumber("numerator", analysis.Metadata.FrameRate.Numerator);
+        writer.WriteNumber("denominator", analysis.Metadata.FrameRate.Denominator);
+        writer.WriteEndObject();
+        writer.WriteEndObject();
+        writer.WritePropertyName("shots");
+        writer.WriteStartArray();
+        foreach (ReferenceStyleShot shot in analysis.Shots)
+        {
+            writer.WriteStartObject();
+            WriteDecimal(writer, "startFraction", shot.StartFraction);
+            WriteDecimal(writer, "endFraction", shot.EndFraction);
+            writer.WriteString("motion", shot.Motion.ToString());
+            writer.WriteEndObject();
+        }
+        writer.WriteEndArray();
+        WriteMetric(writer, "beatsPerMinute", analysis.BeatsPerMinute);
+        writer.WritePropertyName("captions");
+        writer.WriteStartObject();
+        writer.WriteString("status", analysis.Captions.Status.ToString());
+        writer.WriteString("reason", analysis.Captions.Reason.ToString());
+        writer.WriteEndObject();
+        writer.WriteEndObject();
     }
 
     private static void WritePacing(Utf8JsonWriter writer, PacingStyleProfile pacing)

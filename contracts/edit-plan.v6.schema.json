@@ -1,0 +1,64 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-video-factory.local/contracts/edit-plan.v6.schema.json",
+  "title": "EditPlanV6",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "jobId", "variantId", "revisionId", "analysisRevisionId", "output", "sources", "video", "effects", "captions", "audio", "skills", "styleProfile", "presentation", "styleExecution"],
+  "properties": {
+    "schemaVersion": { "const": 6 },
+    "jobId": { "$ref": "edit-plan.v5.schema.json#/properties/jobId" },
+    "variantId": { "$ref": "edit-plan.v5.schema.json#/properties/variantId" },
+    "revisionId": { "$ref": "edit-plan.v5.schema.json#/properties/revisionId" },
+    "analysisRevisionId": { "$ref": "edit-plan.v5.schema.json#/properties/analysisRevisionId" },
+    "output": { "$ref": "edit-plan.v5.schema.json#/properties/output" },
+    "sources": { "$ref": "edit-plan.v5.schema.json#/properties/sources" },
+    "video": { "$ref": "edit-plan.v5.schema.json#/properties/video" },
+    "effects": { "$ref": "edit-plan.v5.schema.json#/properties/effects" },
+    "captions": { "$ref": "edit-plan.v5.schema.json#/properties/captions" },
+    "audio": { "$ref": "edit-plan.v5.schema.json#/properties/audio" },
+    "skills": { "$ref": "edit-plan.v5.schema.json#/properties/skills" },
+    "profile": { "$ref": "edit-plan.v5.schema.json#/properties/profile" },
+    "style": { "$ref": "edit-plan.v5.schema.json#/properties/style" },
+    "styleProfile": { "$ref": "edit-plan.v5.schema.json#/properties/styleProfile" },
+    "presentation": { "$ref": "edit-plan.v5.schema.json#/properties/presentation" },
+    "styleExecution": { "$ref": "#/$defs/styleExecution" }
+  },
+  "$defs": {
+    "range": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["startFrame", "endFrame"],
+      "properties": {
+        "startFrame": { "type": "integer", "minimum": 0 },
+        "endFrame": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "shot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["output", "motionPreset"],
+      "properties": {
+        "output": { "$ref": "#/$defs/range" },
+        "motionPreset": { "enum": ["static", "subtle-pan", "subtle-zoom", "subtle-zoom-pan"] }
+      }
+    },
+    "styleExecution": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hardCutFrames", "shots"],
+      "properties": {
+        "hardCutFrames": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "integer", "minimum": 1 }
+        },
+        "shots": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/shot" }
+        }
+      }
+    }
+  }
+}

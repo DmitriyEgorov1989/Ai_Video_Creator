@@ -53,13 +53,13 @@ public sealed class StyleProfileTests
         invalidV1Document["editingRecipe"] = null;
 
         StyleProfileContractResult accepted = StyleProfileContractDispatcher.Deserialize(validJson);
-        StyleProfileContractResult unsupported = StyleProfileContractDispatcher.Deserialize("""{"schemaVersion":3}""");
+        StyleProfileContractResult unsupported = StyleProfileContractDispatcher.Deserialize("""{"schemaVersion":4}""");
         StyleProfileContractResult invalid = StyleProfileContractDispatcher.Deserialize(invalidHash.ToJsonString());
         StyleProfileContractResult invalidV1 = StyleProfileContractDispatcher.Deserialize(
             invalidV1Document.ToJsonString());
 
         Assert.Equal(2, Assert.IsType<StyleProfileContractResult.Accepted>(accepted).Profile.SchemaVersion);
-        Assert.Equal(3, Assert.IsType<StyleProfileContractResult.UnsupportedVersion>(unsupported).Version);
+        Assert.Equal(4, Assert.IsType<StyleProfileContractResult.UnsupportedVersion>(unsupported).Version);
         Assert.Equal(
             "style_profile.recipe_hash_mismatch",
             Assert.IsType<StyleProfileContractResult.Invalid>(invalid).Code);
@@ -124,6 +124,48 @@ public sealed class StyleProfileTests
         Assert.Equal(
             "style_profile.recipe_hash_mismatch",
             Assert.IsType<StyleProfileContractResult.Invalid>(invalid).Code);
+    }
+
+    [Fact]
+    public void V3FixtureWrapsOnlyApprovedMimicMeasurements()
+    {
+        string fixtures = Path.Combine(FindRepositoryRoot(), "contracts", "fixtures");
+
+        StyleProfileContractResult valid = StyleProfileContractDispatcher.Deserialize(
+            File.ReadAllText(Path.Combine(fixtures, "style-profile.v3.valid.json")));
+        StyleProfileContractResult invalid = StyleProfileContractDispatcher.Deserialize(
+            File.ReadAllText(Path.Combine(fixtures, "style-profile.v3.invalid-exact-motion.json")));
+
+        Assert.True(
+            valid is StyleProfileContractResult.Accepted,
+            (valid as StyleProfileContractResult.Invalid)?.Message);
+        StyleProfile profile = ((StyleProfileContractResult.Accepted)valid).Profile;
+        Assert.Equal(3, profile.SchemaVersion);
+        Assert.Equal(3, profile.ReferenceAnalysis?.Shots.Length);
+        Assert.Equal(ReferenceCaptionAvailabilityStatus.Unavailable, profile.ReferenceAnalysis?.Captions.Status);
+        Assert.Equal(
+            "style_profile.contract_invalid",
+            Assert.IsType<StyleProfileContractResult.Invalid>(invalid).Code);
+    }
+
+    [Theory]
+    [InlineData("captions")]
+    [InlineData("transition")]
+    public void V3RejectsMeasurementsExcludedByWindowsSpike(string mutation)
+    {
+        string path = Path.Combine(
+            FindRepositoryRoot(), "contracts", "fixtures", "style-profile.v3.valid.json");
+        JsonObject document = JsonNode.Parse(File.ReadAllText(path))!.AsObject();
+        if (mutation == "captions")
+            document["captions"]!["layout"] = new JsonObject { ["value"] = "FullFrame", ["confidenceFraction"] = 1 };
+        else
+            document["transitions"]!["dominantKind"]!["value"] = "Dissolve";
+
+        StyleProfileContractResult result = StyleProfileContractDispatcher.Deserialize(document.ToJsonString());
+
+        StyleProfileContractResult.Invalid invalid = Assert.IsType<StyleProfileContractResult.Invalid>(result);
+        Assert.Equal("style_profile.contract_invalid", invalid.Code);
+        Assert.Contains("Style Profile V3", invalid.Message, StringComparison.Ordinal);
     }
 
     [Fact]

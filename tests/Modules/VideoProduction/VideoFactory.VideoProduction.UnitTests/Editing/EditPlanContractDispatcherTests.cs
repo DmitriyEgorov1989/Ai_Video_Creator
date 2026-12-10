@@ -42,6 +42,61 @@ public sealed class EditPlanContractDispatcherTests
         Assert.Empty(result.Issues);
     }
 
+    [Fact]
+    public void DispatchesV6WithClosedFrameOnlyStyleExecution()
+    {
+        JsonObject plan = CreateV5Node();
+        plan["schemaVersion"] = 6;
+        plan["styleExecution"] = new JsonObject
+        {
+            ["hardCutFrames"] = new JsonArray(20),
+            ["shots"] = new JsonArray(
+                new JsonObject { ["output"] = new JsonObject { ["startFrame"] = 0, ["endFrame"] = 20 }, ["motionPreset"] = "static" },
+                new JsonObject { ["output"] = new JsonObject { ["startFrame"] = 20, ["endFrame"] = 60 }, ["motionPreset"] = "subtle-zoom-pan" })
+        };
+        using JsonDocument document = JsonDocument.Parse(plan.ToJsonString());
+
+        EditPlanContractDispatch result = EditPlanContractDispatcher.Dispatch(document.RootElement);
+
+        Assert.Equal(6, result.Version);
+        Assert.Equal(EditPlanContractStatus.Accepted, result.Status);
+        Assert.Empty(result.Issues);
+    }
+
+    [Theory]
+    [InlineData("duplicate-cut", "style_execution.hard_cuts_invalid")]
+    [InlineData("cut-at-duration", "style_execution.hard_cuts_invalid")]
+    [InlineData("shot-gap", "style_execution.shots_not_contiguous")]
+    [InlineData("unknown-motion", "style_execution.motion_preset_invalid")]
+    [InlineData("exact-motion", "style_execution.property_forbidden")]
+    [InlineData("code", "style_execution.property_forbidden")]
+    [InlineData("boundary-mismatch", "style_execution.boundaries_mismatch")]
+    public void RejectsInvalidV6StyleExecution(string mutation, string expectedCode)
+    {
+        JsonObject plan = CreateV5Node();
+        plan["schemaVersion"] = 6;
+        JsonObject firstShot = new() { ["output"] = new JsonObject { ["startFrame"] = 0, ["endFrame"] = 20 }, ["motionPreset"] = "static" };
+        JsonObject secondShot = new() { ["output"] = new JsonObject { ["startFrame"] = 20, ["endFrame"] = 60 }, ["motionPreset"] = "subtle-pan" };
+        plan["styleExecution"] = new JsonObject
+        {
+            ["hardCutFrames"] = new JsonArray(20),
+            ["shots"] = new JsonArray(firstShot, secondShot)
+        };
+        if (mutation == "duplicate-cut") plan["styleExecution"]!["hardCutFrames"] = new JsonArray(20, 20);
+        if (mutation == "cut-at-duration") plan["styleExecution"]!["hardCutFrames"] = new JsonArray(60);
+        if (mutation == "shot-gap") secondShot["output"]!["startFrame"] = 21;
+        if (mutation == "unknown-motion") firstShot["motionPreset"] = "orbit";
+        if (mutation == "exact-motion") firstShot["scaleTo"] = 1.1;
+        if (mutation == "code") firstShot["tsx"] = "<Component />";
+        if (mutation == "boundary-mismatch") plan["styleExecution"]!["hardCutFrames"] = new JsonArray(30);
+        using JsonDocument document = JsonDocument.Parse(plan.ToJsonString());
+
+        EditPlanContractDispatch result = EditPlanContractDispatcher.Dispatch(document.RootElement);
+
+        Assert.Equal(EditPlanContractStatus.Invalid, result.Status);
+        Assert.Contains(result.Issues, issue => issue.Code == expectedCode);
+    }
+
     [Theory]
     [InlineData("missing-profile", "style_profile.required")]
     [InlineData("palette", "style_profile.palette_invalid")]

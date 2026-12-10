@@ -130,6 +130,16 @@ export type EditPlanV5 = Omit<EditPlanV4, "schemaVersion"> & {
   };
 };
 
+export type MotionPresetV6 = "static" | "subtle-pan" | "subtle-zoom" | "subtle-zoom-pan";
+
+export type EditPlanV6 = Omit<EditPlanV5, "schemaVersion"> & {
+  schemaVersion: 6;
+  styleExecution: {
+    hardCutFrames: number[];
+    shots: Array<{output: OutputRange; motionPreset: MotionPresetV6}>;
+  };
+};
+
 export interface RenderAsset {
   id: string;
   path: string;
@@ -160,7 +170,7 @@ export interface RenderRequestV2 {
   schemaVersion: 2;
   jobId: string;
   variantId: string;
-  plan: EditPlanV3 | EditPlanV4 | EditPlanV5;
+  plan: EditPlanV3 | EditPlanV4 | EditPlanV5 | EditPlanV6;
   assets: RenderSourceAssetV2[];
   outputPath: string;
   encoding: {

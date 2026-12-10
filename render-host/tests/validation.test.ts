@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
-import { validateRenderRequest } from "../src/validate.js";
+import { validateRenderExecution, validateRenderRequest } from "../src/validate.js";
 import type { EditPlan, RenderRequest } from "../src/contracts.js";
 
 function validRequest(): RenderRequest & { plan: EditPlan } {
@@ -144,6 +144,30 @@ test("rejects unknown V5 transitions and arbitrary CSS", async () => {
 
   plan.presentation.transition.kind = "Cut";
   plan.presentation.css = "body { display: none; }";
+  assert.ok(validateRenderRequest(request).some((item) => item.code === "property_unknown"));
+});
+
+test("accepts Edit Plan V6 and rejects invalid frame-only style execution", async () => {
+  const request = validRenderV2Request();
+  const plan = JSON.parse(await readFile(resolve(process.cwd(), "../contracts/fixtures/edit-plan.v6.valid.json"), "utf8"));
+  request.plan = plan;
+  (request.assets as unknown[]).pop();
+
+  assert.deepEqual(validateRenderRequest(request), []);
+  assert.ok(validateRenderExecution(request as unknown as RenderRequest).some((item) => item.code === "plan_execution_unsupported"));
+
+  plan.styleExecution.hardCutFrames = [20, 30];
+  assert.ok(validateRenderRequest(request).some((item) => item.code === "style_execution_boundaries_mismatch"));
+
+  plan.styleExecution.hardCutFrames = [20, 20];
+  assert.ok(validateRenderRequest(request).some((item) => item.code === "style_execution_hard_cuts_invalid"));
+
+  plan.styleExecution.hardCutFrames = [20, 40];
+  plan.styleExecution.shots[1].output.startFrame = 21;
+  assert.ok(validateRenderRequest(request).some((item) => item.code === "style_execution_shots_not_contiguous"));
+
+  plan.styleExecution.shots[1].output.startFrame = 20;
+  plan.styleExecution.shots[0].scaleTo = 1.1;
   assert.ok(validateRenderRequest(request).some((item) => item.code === "property_unknown"));
 });
 
