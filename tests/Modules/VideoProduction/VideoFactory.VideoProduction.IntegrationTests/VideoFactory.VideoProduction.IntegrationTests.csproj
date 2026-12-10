@@ -25,6 +25,7 @@
   <ItemGroup>
     <Content Include="Planning/Fixtures/**/*.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="../../../../scripts/style-reference-cv-worker.py" Link="style-reference-cv-worker.py" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="StyleProfiles/Fixtures/mimic-hanging-server.mjs" Link="StyleProfiles/Fixtures/dist/index.js" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
 </Project>
