@@ -33,11 +33,11 @@ closed motion presets. Exact pan, scale and easing values remain forbidden. Rend
 Request remains V2 and accepts Edit Plan V3 through V6 so approved historical plans
 remain readable.
 
-`Style Similarity V1` contains four equally weighted metrics: duration, hard cuts,
-coarse motion and BPM. `coverageFraction` is the number of measured metrics divided by
-four. `scoreFraction` is the arithmetic mean of measured metric scores. A skipped
-metric has an allowlisted reason and contributes neither to score nor coverage.
-Thresholds are intentionally not part of this contract and require later calibration.
+`Style Similarity V1` contains six equally weighted metrics: normalized cut timing,
+normalized shot duration, hard-cut transitions, coarse motion, optional caption bbox
+IoU and BPM. `coverageFraction` is the number of measured metrics divided by six. The
+`0..100` score uses the same fixed denominator, so a skipped metric never increases the
+result. The report records the analyzer identity and `style-similarity-thresholds.v1`.
 
 SQLite migration 23 widens immutable style profile revisions from schema versions 1/2
 to 1/2/3 without modifying existing JSON, fingerprints or active selections.

@@ -18,15 +18,15 @@ async function loadJson(fileName: string): Promise<any> {
 function similaritySemantics(value: any): string[] {
   const metrics = Object.values(value.metrics) as any[];
   const measured = metrics.filter((metric) => metric.status === "Measured");
-  const expectedCoverage = measured.length / 4;
-  const expectedScore = measured.length === 0
-    ? 0
-    : measured.reduce((sum, metric) => sum + metric.scoreFraction, 0) / measured.length;
+  const expectedCoverage = measured.length / 6;
+  const expectedScore = measured.reduce((sum, metric) => sum + metric.scoreFraction, 0) / 6 * 100;
   const issues: string[] = [];
   if (Math.abs(value.coverageFraction - expectedCoverage) > 1e-12) issues.push("coverageFraction");
-  if (Math.abs(value.scoreFraction - expectedScore) > 1e-12) issues.push("scoreFraction");
-  const motion = value.metrics.motion;
-  if (motion.status === "Measured" && motion.measurement.matchedShotCount > motion.measurement.comparedShotCount) issues.push("matchedShotCount");
+  if (Math.abs(value.score - expectedScore) > 1e-12) issues.push("score");
+  for (const name of ["transitions", "motion"]) {
+    const metric = value.metrics[name];
+    if (metric.status === "Measured" && metric.measurement.matchedCount > metric.measurement.comparedCount) issues.push(`${name}.matchedCount`);
+  }
   return issues;
 }
 
@@ -78,9 +78,18 @@ test("Render Request V2 accepts Edit Plan V3 through V6", async () => {
 
 test("Style Similarity V1 schema and arithmetic semantics reject invalid fixtures", async () => {
   const validate = new Ajv2020({allErrors: true}).compile(await loadJson("style-similarity.v1.schema.json"));
-  const valid = await loadJson("fixtures/style-similarity.v1.valid.json");
-  assert.equal(validate(valid), true, JSON.stringify(validate.errors));
-  assert.deepEqual(similaritySemantics(valid), []);
+  const expectedReports = [
+    ["style-similarity.v1.positive.json", 76.666666666667, 1],
+    ["style-similarity.v1.degraded.json", 35, 1],
+    ["style-similarity.v1.missing-ocr.json", 58.333333333333, 0.833333333333],
+  ] as const;
+  for (const [name, expectedScore, expectedCoverage] of expectedReports) {
+    const report = await loadJson(`fixtures/${name}`);
+    assert.equal(validate(report), true, `${name}: ${JSON.stringify(validate.errors)}`);
+    assert.deepEqual(similaritySemantics(report), [], name);
+    assert.equal(report.score, expectedScore, name);
+    assert.equal(report.coverageFraction, expectedCoverage, name);
+  }
 
   for (const name of ["style-similarity.v1.invalid-coverage.json", "style-similarity.v1.invalid-score.json"]) {
     const candidate = await loadJson(`fixtures/${name}`);
@@ -91,10 +100,10 @@ test("Style Similarity V1 schema and arithmetic semantics reject invalid fixture
   const rawFields = await loadJson("fixtures/style-similarity.v1.invalid-raw-fields.json");
   assert.equal(validate(rawFields), false);
 
-  const impossibleMotion = structuredClone(valid);
-  impossibleMotion.metrics.motion = {status: "Measured", scoreFraction: 1, measurement: {matchedShotCount: 2, comparedShotCount: 1}};
-  impossibleMotion.coverageFraction = 1;
-  impossibleMotion.scoreFraction = 0.85;
+  const positive = await loadJson("fixtures/style-similarity.v1.positive.json");
+  const impossibleMotion = structuredClone(positive);
+  impossibleMotion.metrics.motion = {status: "Measured", scoreFraction: 1, measurement: {matchFraction: 1, matchedCount: 2, comparedCount: 1}};
+  impossibleMotion.score = 81.666666666667;
   assert.equal(validate(impossibleMotion), true, JSON.stringify(validate.errors));
-  assert.ok(similaritySemantics(impossibleMotion).includes("matchedShotCount"));
+  assert.ok(similaritySemantics(impossibleMotion).includes("motion.matchedCount"));
 });

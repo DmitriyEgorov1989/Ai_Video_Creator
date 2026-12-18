@@ -8,6 +8,7 @@ using VideoFactory.VideoProduction.Application.Packaging;
 using VideoFactory.VideoProduction.Domain.Editing;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.Validation;
 using VideoFactory.VideoProduction.Infrastructure.Storage;
 
 namespace VideoFactory.VideoProduction.Infrastructure.Acceptance;
@@ -76,7 +77,7 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
             using JsonDocument manifestDocument = JsonDocument.Parse(
                 await File.ReadAllBytesAsync(manifestPath, cancellationToken));
             JsonElement manifest = manifestDocument.RootElement;
-            IReadOnlyList<ManifestReference> references = ReadManifestReferences(manifest);
+            IReadOnlyList<ManifestReference> references = ReadManifestReferences(manifest, rows);
             List<AcceptanceArtifactEvidence> artifacts = [];
             foreach (ManifestReference reference in references)
             {
@@ -96,7 +97,8 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
             decimal? actualCostUsd = await ReadActualCostAsync(
                 connection, transaction, jobId, job.ActiveVariantId, plan, cancellationToken);
             bool criticValid = await ValidateCriticChainAsync(
-                connection, transaction, jobId, job.ActiveVariantId, job.ApprovedRevisionId, rows, manifest, cancellationToken);
+                connection, transaction, jobId, job.ActiveVariantId, job.ApprovedRevisionId,
+                job, rows, manifest, cancellationToken);
             QaFacts qa = await ValidateQaAsync(rows, manifest, jobId, job, plan.StoredHash, cancellationToken);
             bool frameAssertionsPassed = criticValid && await ValidateFrameAssertionsAsync(
                 rows, manifest, jobId, job.ActiveVariantId, cancellationToken);
@@ -177,9 +179,17 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
     {
         await using SqliteCommand command = Command(connection, transaction, """
             SELECT j.status, j.stage, j.active_variant_id, j.current_approved_edit_plan_revision_id,
-                   v.current_approved_edit_plan_revision_id, j.comment, j.requested_style
+                    v.current_approved_edit_plan_revision_id, j.comment, j.requested_style,
+                    COALESCE(style_revisions.schema_version, 0), j.style_profile_revision_id,
+                    style_revisions.profile_id,
+                    style_revisions.fingerprint, style_revisions.reference_artifact_id,
+                    reference_artifact.sha256
             FROM jobs j
             LEFT JOIN variants v ON v.job_id = j.job_id AND v.variant_id = j.active_variant_id
+            LEFT JOIN style_profile_revisions style_revisions
+              ON style_revisions.revision_id = j.style_profile_revision_id
+            LEFT JOIN artifacts reference_artifact
+              ON reference_artifact.artifact_id = style_revisions.reference_artifact_id
             WHERE j.job_id = $jobId;
             """);
         command.Parameters.AddWithValue("$jobId", jobId.ToString());
@@ -187,7 +197,9 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
         if (!await reader.ReadAsync(token)) return null;
         return new((JobStatus)reader.GetInt32(0), (ProductionStage)reader.GetInt32(1),
             NullString(reader, 2), NullString(reader, 3), NullString(reader, 4),
-            reader.GetString(5), reader.GetInt32(6));
+            reader.GetString(5), reader.GetInt32(6), reader.GetInt32(7) == 3,
+            NullString(reader, 8), NullString(reader, 9), NullString(reader, 10),
+            NullString(reader, 11), NullString(reader, 12));
     }
 
     private static async Task<SourceFacts> ReadSourceFactsAsync(
@@ -373,9 +385,10 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
         return costs;
     }
 
-    private static async Task<bool> ValidateCriticChainAsync(
+    private async Task<bool> ValidateCriticChainAsync(
         SqliteConnection connection, SqliteTransaction transaction, JobId jobId, string? variantId,
-        string? approvedRevisionId, IReadOnlyList<ArtifactRow> artifacts, JsonElement manifest, CancellationToken token)
+        string? approvedRevisionId, JobRow job, IReadOnlyList<ArtifactRow> artifacts,
+        JsonElement manifest, CancellationToken token)
     {
         if (variantId is null || !manifest.TryGetProperty("criticChain", out JsonElement chain)
             || chain.ValueKind != JsonValueKind.Array) return false;
@@ -405,13 +418,22 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
             ArtifactRow? report = reportReference is null
                 ? null
                 : artifacts.SingleOrDefault(artifact => artifact.Id == reportReference.ArtifactId);
+            string? expectedSimilarityId = ReadMetadataString(report?.MetadataJson, "styleSimilarityArtifactId");
+            ArtifactRow? similarity = expectedSimilarityId is null
+                ? null
+                : artifacts.SingleOrDefault(artifact => artifact.Id == expectedSimilarityId);
             if (!row.Completed || row.RemountNumber != index || GetString(item, "sourceRevisionId") != row.SourceRevisionId
                 || ReadReference(item, "render")?.ArtifactId != row.RenderArtifactId
                 || GetString(item, "sourcePlanHash") != row.SourcePlanHash
                 || GetString(item, "status") != row.Status
                 || GetNullableString(item, "correctionRevisionId") != row.CorrectionRevisionId
                 || render?.Type != "render-output" || report?.Type != "objective-critique-report"
-                || report.ParentId != render.Id || !CriticMetadataMatches(report.MetadataJson, row))
+                || report.ParentId != render.Id || !CriticMetadataMatches(report.MetadataJson, row)
+                || (job.RequiresStyleSimilarity && similarity is null)
+                || (similarity is not null
+                    && (similarity.Type != "style-similarity"
+                        || similarity.ParentId != render.Id
+                        || !await SimilarityMatchesAsync(similarity, render, job, token))))
                 return false;
             if (row.Status == "remount" && (row.CorrectionRevisionId is null || index == rows.Count - 1)) return false;
             if (row.Status == "accepted" && (row.CorrectionRevisionId is not null || index != rows.Count - 1)) return false;
@@ -433,6 +455,48 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
             && remount.TryGetInt32(out int number) && number == attempt.RemountNumber
             && GetString(root, "decision") == attempt.Status
             && GetNullableString(root, "correctionRevisionId") == attempt.CorrectionRevisionId;
+    }
+
+    private static string? ReadMetadataString(string? metadataJson, string name)
+    {
+        if (string.IsNullOrWhiteSpace(metadataJson)) return null;
+        using JsonDocument document = JsonDocument.Parse(metadataJson);
+        return GetString(document.RootElement, name);
+    }
+
+    private async Task<bool> SimilarityMatchesAsync(
+        ArtifactRow similarity,
+        ArtifactRow render,
+        JobRow job,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            string path = SafeFileTree.Resolve(workspaceRoot, similarity.RelativePath);
+            if (!File.Exists(path)) return false;
+            using JsonDocument document = JsonDocument.Parse(
+                await File.ReadAllBytesAsync(path, cancellationToken));
+            JsonElement root = document.RootElement;
+            JsonElement rendered = root.GetProperty("renderedArtifact");
+            JsonElement reference = root.GetProperty("referenceArtifact");
+            JsonElement profile = root.GetProperty("styleProfile");
+            return GetString(rendered, "id") == render.Id
+                && GetString(rendered, "sha256") == render.StoredSha256
+                && GetString(reference, "id") == job.StyleReferenceArtifactId
+                && GetString(reference, "sha256") == job.StyleReferenceSha256
+                && GetString(profile, "id") == job.StyleProfileId
+                && GetString(profile, "revisionId") == job.StyleProfileRevisionId
+                && GetString(profile, "fingerprint") == job.StyleProfileFingerprint
+                && root.TryGetProperty("analyzer", out JsonElement analyzer)
+                && analyzer.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("thresholdsVersion", out JsonElement thresholds)
+                && thresholds.ValueKind == JsonValueKind.String
+                && StyleSimilarityContractValidator.ValidateSemantics(root).Count == 0;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException or IOException)
+        {
+            return false;
+        }
     }
 
     private async Task<QaFacts> ValidateQaAsync(
@@ -525,7 +589,9 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
         return new(row.Type, row.Id, row.StoredSha256, row.StoredSizeBytes, true, hash, file.Length);
     }
 
-    private static IReadOnlyList<ManifestReference> ReadManifestReferences(JsonElement manifest)
+    private static IReadOnlyList<ManifestReference> ReadManifestReferences(
+        JsonElement manifest,
+        IReadOnlyList<ArtifactRow> rows)
     {
         List<ManifestReference> references = [];
         foreach (string name in new[] { "render", "qa", "final" })
@@ -534,6 +600,16 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
             foreach (JsonElement item in chain.EnumerateArray())
                 foreach (string name in new[] { "render", "criticReport" })
                     if (ReadReference(item, name) is { } reference) references.Add(reference);
+        foreach (ManifestReference reportReference in references
+            .Where(reference => rows.SingleOrDefault(row => row.Id == reference.ArtifactId)?.Type == "objective-critique-report")
+            .ToArray())
+        {
+            ArtifactRow? report = rows.SingleOrDefault(row => row.Id == reportReference.ArtifactId);
+            string? similarityId = ReadMetadataString(report?.MetadataJson, "styleSimilarityArtifactId");
+            ArtifactRow? similarity = similarityId is null ? null : rows.SingleOrDefault(row => row.Id == similarityId);
+            if (similarity?.StoredSha256 is string hash && similarity.StoredSizeBytes is long size)
+                references.Add(new ManifestReference(similarity.Id, hash, size));
+        }
         return references.DistinctBy(reference => reference.ArtifactId).ToArray();
     }
 
@@ -579,7 +655,20 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
         return command;
     }
 
-    private sealed record JobRow(JobStatus Status, ProductionStage Stage, string? ActiveVariantId, string? ApprovedRevisionId, string? VariantApprovedRevisionId, string Instruction, int RequestedStyle);
+    private sealed record JobRow(
+        JobStatus Status,
+        ProductionStage Stage,
+        string? ActiveVariantId,
+        string? ApprovedRevisionId,
+        string? VariantApprovedRevisionId,
+        string Instruction,
+        int RequestedStyle,
+        bool RequiresStyleSimilarity,
+        string? StyleProfileRevisionId,
+        string? StyleProfileId,
+        string? StyleProfileFingerprint,
+        string? StyleReferenceArtifactId,
+        string? StyleReferenceSha256);
     private sealed record SourceFacts(int Count, bool OrderValid);
     private sealed record DeliveryFacts(int SuccessfulCount, string? UploadedSha256, long? UploadedSizeBytes);
     private sealed record QaFacts(bool Passed, bool ProbePassed, bool FullDecodePassed, bool AudioAssertionsPassed);

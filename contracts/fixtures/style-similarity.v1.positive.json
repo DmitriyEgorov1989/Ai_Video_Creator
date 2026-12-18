@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "referenceArtifact": { "id": "reference-artifact-1", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
+  "renderedArtifact": { "id": "rendered-artifact-1", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" },
+  "styleProfile": { "id": "11111111111111111111111111111111", "revisionId": "22222222222222222222222222222222", "fingerprint": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc" },
+  "analyzer": { "version": "0.4.0", "commitSha": "25d1e8f7b8a2f98f960aca376d1ec2290a6e9db0", "toolSchemaSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd" },
+  "thresholdsVersion": "style-similarity-thresholds.v1",
+  "score": 76.666666666667,
+  "coverageFraction": 1,
+  "visualQuality": { "verdict": "Passed" },
+  "metrics": {
+    "cutTiming": { "status": "Measured", "scoreFraction": 0.9, "measurement": { "normalizedMeanAbsoluteError": 0.03, "meanAbsoluteErrorSeconds": 0.12, "comparedBoundaryCount": 5, "unmatchedShotCount": 0 } },
+    "shotDuration": { "status": "Measured", "scoreFraction": 0.8, "measurement": { "meanRelativeError": 0.08, "comparedShotCount": 6, "unmatchedShotCount": 0 } },
+    "transitions": { "status": "Measured", "scoreFraction": 0.75, "measurement": { "matchFraction": 0.75, "matchedCount": 3, "comparedCount": 4 } },
+    "motion": { "status": "Measured", "scoreFraction": 0.7, "measurement": { "matchFraction": 0.7, "matchedCount": 7, "comparedCount": 10 } },
+    "captions": { "status": "Measured", "scoreFraction": 0.6, "measurement": { "meanBoundingBoxIntersectionOverUnion": 0.6, "comparedCaptionCount": 4 } },
+    "bpm": { "status": "Measured", "scoreFraction": 0.85, "measurement": { "absoluteErrorBeatsPerMinute": 3.5 } }
+  }
+}

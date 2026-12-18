@@ -1,0 +1,122 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using VideoFactory.VideoProduction.Application.Critique;
+using VideoFactory.VideoProduction.Application.Storage;
+using VideoFactory.VideoProduction.Application.StyleProfiles;
+using VideoFactory.VideoProduction.Domain.Identifiers;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
+using VideoFactory.VideoProduction.Infrastructure.QualityAssurance;
+using VideoFactory.VideoProduction.UnitTests.Fixtures;
+
+namespace VideoFactory.VideoProduction.UnitTests.StyleProfiles;
+
+public sealed class StyleSimilarityCritiqueTests
+{
+    [Fact]
+    public async Task PublishesCompleteArtifactAndReusesItWithoutRepeatedAnalysis()
+    {
+        string workspace = Path.Combine(Path.GetTempPath(), $"style-similarity-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(workspace, "data", "jobs", "render"));
+        try
+        {
+            StyleProfile profile = StyleProfileFixture.CreateV3();
+            ArtifactId referenceId = ArtifactId.New();
+            ArtifactId profileArtifactId = CreateProfileArtifactId(profile);
+            ArtifactId renderId = ArtifactId.New();
+            string renderPath = Path.Combine(workspace, "data", "jobs", "render", "output.mp4");
+            await File.WriteAllBytesAsync(renderPath, [1, 2, 3]);
+            string renderHash = Convert.ToHexStringLower(SHA256.HashData([1, 2, 3]));
+            var store = new FakeArtifactStore(
+                new ArtifactRecord(referenceId, "style-profile-reference", "reference.mp4", new string('a', 64), 1, null, null, "test"),
+                new ArtifactRecord(profileArtifactId, "style-profile", "profile.json", new string('b', 64), 1, null, referenceId, "test"));
+            var analyzer = new FakeAnalyzer(profile.ReferenceAnalysis!, renderHash);
+            var critique = new StyleSimilarityCritique(analyzer, store, workspace);
+            var request = new StyleSimilarityCritiqueRequest(
+                JobId.New(),
+                VariantId.New(),
+                profile,
+                new ArtifactRecord(
+                    renderId,
+                    "render-output",
+                    "data/jobs/render/output.mp4",
+                    renderHash,
+                    3,
+                    null,
+                    null,
+                    "test"),
+                renderPath);
+
+            StyleSimilarityCritiqueResult first = await critique.EvaluateAndPublishAsync(request, CancellationToken.None);
+            StyleSimilarityCritiqueResult second = await critique.EvaluateAndPublishAsync(request, CancellationToken.None);
+
+            StyleSimilarityCritiqueResult.Published published = Assert.IsType<StyleSimilarityCritiqueResult.Published>(first);
+            Assert.IsType<StyleSimilarityCritiqueResult.Published>(second);
+            Assert.Equal(1, analyzer.CallCount);
+            ArtifactRecord report = Assert.Single(store.Records, record => record.ArtifactType == "style-similarity");
+            Assert.Equal(renderId, report.ParentArtifactId);
+            Assert.Equal(published.Sha256, report.Sha256);
+            using JsonDocument document = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(workspace, report.RelativePath)));
+            Assert.Equal(referenceId.ToString(), document.RootElement.GetProperty("referenceArtifact").GetProperty("id").GetString());
+            Assert.Equal(renderId.ToString(), document.RootElement.GetProperty("renderedArtifact").GetProperty("id").GetString());
+            Assert.Equal("style-similarity-thresholds.v1", document.RootElement.GetProperty("thresholdsVersion").GetString());
+            Assert.Equal("Passed", document.RootElement.GetProperty("visualQuality").GetProperty("verdict").GetString());
+            Assert.Equal("Skipped", document.RootElement.GetProperty("metrics").GetProperty("captions").GetProperty("status").GetString());
+        }
+        finally
+        {
+            Directory.Delete(workspace, recursive: true);
+        }
+    }
+
+    private static ArtifactId CreateProfileArtifactId(StyleProfile profile)
+    {
+        byte[] identity = Encoding.UTF8.GetBytes($"style-profile:{profile.Id}:{profile.RevisionId}");
+        return new ArtifactId(new Guid(SHA256.HashData(identity).AsSpan(0, 16)));
+    }
+
+    private sealed class FakeAnalyzer(ReferenceStyleAnalysis analysis, string renderHash) : IReferenceStyleStructureAnalyzer
+    {
+        public int CallCount { get; private set; }
+
+        public Task<ReferenceStyleStructureResult> AnalyzeAsync(
+            ReferenceStyleStructureRequest request,
+            CancellationToken cancellationToken)
+        {
+            CallCount++;
+            return Task.FromResult<ReferenceStyleStructureResult>(new ReferenceStyleStructureResult.Succeeded(
+                analysis,
+                new ReferenceStyleStructureProvenance(
+                    "0.4.0",
+                    new string('c', 40),
+                    new string('d', 64),
+                    renderHash)));
+        }
+    }
+
+    private sealed class FakeArtifactStore(params ArtifactRecord[] initial) : IArtifactStore
+    {
+        private readonly Dictionary<ArtifactId, ArtifactRecord> records = initial.ToDictionary(record => record.ArtifactId);
+
+        public IReadOnlyCollection<ArtifactRecord> Records => records.Values;
+
+        public Task<ArtifactRecord?> GetAsync(ArtifactId artifactId, CancellationToken cancellationToken) =>
+            Task.FromResult(records.GetValueOrDefault(artifactId));
+
+        public Task<ArtifactRecord?> FindLatestAsync(JobId jobId, string artifactType, CancellationToken cancellationToken) =>
+            Task.FromResult(records.Values.LastOrDefault(record => record.JobId == jobId && record.ArtifactType == artifactType));
+
+        public Task<IReadOnlyList<ArtifactRecord>> ListAsync(JobId jobId, string artifactType, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<ArtifactRecord>>(records.Values
+                .Where(record => record.JobId == jobId && record.ArtifactType == artifactType)
+                .ToArray());
+
+        public Task<ArtifactRegistrationResult> RegisterAsync(ArtifactRecord record, CancellationToken cancellationToken)
+        {
+            if (records.TryGetValue(record.ArtifactId, out ArtifactRecord? existing))
+                return Task.FromResult<ArtifactRegistrationResult>(new ArtifactRegistrationResult.Existing(existing));
+            records.Add(record.ArtifactId, record);
+            return Task.FromResult<ArtifactRegistrationResult>(new ArtifactRegistrationResult.Created(record));
+        }
+    }
+}

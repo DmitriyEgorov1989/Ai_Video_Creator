@@ -6,14 +6,19 @@ namespace VideoFactory.VideoProduction.UnitTests.StyleProfiles;
 
 public sealed class StyleSimilarityContractValidatorTests
 {
-    [Fact]
-    public void ValidFixtureHasConsistentScoreAndCoverage()
+    [Theory]
+    [InlineData("style-similarity.v1.positive.json", 76.666666666667, 1)]
+    [InlineData("style-similarity.v1.degraded.json", 35, 1)]
+    [InlineData("style-similarity.v1.missing-ocr.json", 58.333333333333, 0.833333333333)]
+    public void ReportFixturesHaveIndependentExpectedValues(string fixture, decimal expectedScore, decimal expectedCoverage)
     {
-        using JsonDocument document = ReadFixture("style-similarity.v1.valid.json");
+        using JsonDocument document = ReadFixture(fixture);
 
         IReadOnlyList<ValidationIssue> issues = StyleSimilarityContractValidator.ValidateSemantics(document.RootElement);
 
         Assert.Empty(issues);
+        Assert.Equal(expectedScore, document.RootElement.GetProperty("score").GetDecimal());
+        Assert.Equal(expectedCoverage, document.RootElement.GetProperty("coverageFraction").GetDecimal());
     }
 
     [Theory]
@@ -28,31 +33,33 @@ public sealed class StyleSimilarityContractValidatorTests
         Assert.Contains(issues, issue => issue.Code == expectedCode);
     }
 
-    [Fact]
-    public void RejectsMoreMatchedShotsThanComparedShots()
+    [Theory]
+    [InlineData("transitions", "style_similarity.transitions_count_invalid")]
+    [InlineData("motion", "style_similarity.motion_count_invalid")]
+    public void RejectsMoreMatchedShotsThanComparedShots(string metricName, string expectedCode)
     {
-        JsonObject document = JsonNode.Parse(ReadFixtureText("style-similarity.v1.valid.json"))!.AsObject();
-        document["metrics"]!["motion"] = new JsonObject
+        JsonObject document = JsonNode.Parse(ReadFixtureText("style-similarity.v1.positive.json"))!.AsObject();
+        document["metrics"]![metricName] = new JsonObject
         {
             ["status"] = "Measured",
             ["scoreFraction"] = 1,
-            ["measurement"] = new JsonObject { ["matchedShotCount"] = 2, ["comparedShotCount"] = 1 }
+            ["measurement"] = new JsonObject { ["matchFraction"] = 1, ["matchedCount"] = 2, ["comparedCount"] = 1 }
         };
         using JsonDocument parsed = JsonDocument.Parse(document.ToJsonString());
 
         IReadOnlyList<ValidationIssue> issues = StyleSimilarityContractValidator.ValidateSemantics(parsed.RootElement);
 
-        Assert.Contains(issues, issue => issue.Code == "style_similarity.motion_count_invalid");
+        Assert.Contains(issues, issue => issue.Code == expectedCode);
     }
 
     [Fact]
     public void AcceptsTwelveDecimalRoundingForRepeatingAverage()
     {
-        JsonObject document = JsonNode.Parse(ReadFixtureText("style-similarity.v1.valid.json"))!.AsObject();
-        document["metrics"]!["duration"]!["scoreFraction"] = 0;
-        document["metrics"]!["hardCuts"]!["scoreFraction"] = 0;
+        JsonObject document = JsonNode.Parse(ReadFixtureText("style-similarity.v1.positive.json"))!.AsObject();
+        foreach (string metricName in new[] { "cutTiming", "shotDuration", "transitions", "motion", "captions" })
+            document["metrics"]![metricName]!["scoreFraction"] = 0;
         document["metrics"]!["bpm"]!["scoreFraction"] = 1;
-        document["scoreFraction"] = 0.333333333333m;
+        document["score"] = 16.666666666667m;
         using JsonDocument parsed = JsonDocument.Parse(document.ToJsonString());
 
         IReadOnlyList<ValidationIssue> issues = StyleSimilarityContractValidator.ValidateSemantics(parsed.RootElement);

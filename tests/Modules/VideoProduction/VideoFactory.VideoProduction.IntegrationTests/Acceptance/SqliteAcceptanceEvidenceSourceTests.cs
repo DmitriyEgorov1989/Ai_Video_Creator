@@ -46,6 +46,50 @@ public sealed class SqliteAcceptanceEvidenceSourceTests
     }
 
     [Fact]
+    public async Task V3StyleProfileWithoutSimilarityEvidenceFailsAcceptance()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"acceptance-evidence-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            Fixture fixture = await CreateFixtureAsync(root);
+            await using (SqliteConnection connection = new($"Data Source={fixture.DatabasePath};Pooling=False"))
+            {
+                await connection.OpenAsync();
+                await using SqliteCommand command = connection.CreateCommand();
+                command.CommandText = """
+                    PRAGMA foreign_keys = OFF;
+                    INSERT INTO style_profile_revisions (
+                        revision_id, profile_id, schema_version, profile_json, fingerprint,
+                        reference_artifact_id, analysis_artifact_id, created_at)
+                    VALUES ($revision, $profile, 3, '{}', $fingerprint, $reference, $analysis, $now);
+                    UPDATE jobs SET style_profile_revision_id = $revision WHERE job_id = $job;
+                    """;
+                command.Parameters.AddWithValue("$revision", Guid.NewGuid().ToString("N"));
+                command.Parameters.AddWithValue("$profile", Guid.NewGuid().ToString("N"));
+                command.Parameters.AddWithValue("$fingerprint", new string('a', 64));
+                command.Parameters.AddWithValue("$reference", Guid.NewGuid().ToString("N"));
+                command.Parameters.AddWithValue("$analysis", Guid.NewGuid().ToString("N"));
+                command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+                command.Parameters.AddWithValue("$job", fixture.JobId.ToString());
+                await command.ExecuteNonQueryAsync();
+            }
+
+            AcceptanceEvidenceReport report = await new AcceptanceEvidenceCollector(
+                new SqliteAcceptanceEvidenceSource(fixture.DatabasePath, root))
+                .CollectAsync(fixture.JobId, CancellationToken.None);
+
+            Assert.Equal(AcceptanceEvidenceOutcome.Failed, report.Outcome);
+            Assert.Contains(report.Checks, check => check.Code == "media.frame_assertions.passed" && !check.Passed);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public async Task CriticReportForDifferentVariantFailsFrameAssertions()
     {
         string root = Path.Combine(Path.GetTempPath(), $"acceptance-evidence-{Guid.NewGuid():N}");

@@ -1,13 +1,19 @@
 {
   "schemaVersion": 1,
-  "styleProfile": { "id": "11111111111111111111111111111111", "revisionId": "22222222222222222222222222222222", "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" },
-  "renderedArtifactSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-  "scoreFraction": 0.8,
+  "referenceArtifact": { "id": "reference-artifact-3", "sha256": "7777777777777777777777777777777777777777777777777777777777777777" },
+  "renderedArtifact": { "id": "rendered-artifact-3", "sha256": "8888888888888888888888888888888888888888888888888888888888888888" },
+  "styleProfile": { "id": "55555555555555555555555555555555", "revisionId": "66666666666666666666666666666666", "fingerprint": "9999999999999999999999999999999999999999999999999999999999999999" },
+  "analyzer": { "version": "0.4.0", "commitSha": "25d1e8f7b8a2f98f960aca376d1ec2290a6e9db0", "toolSchemaSha256": "abababababababababababababababababababababababababababababababab" },
+  "thresholdsVersion": "style-similarity-thresholds.v1",
+  "score": 58.333333333333,
   "coverageFraction": 1,
+  "visualQuality": { "verdict": "Failed" },
   "metrics": {
-    "duration": { "status": "Measured", "scoreFraction": 0.9, "measurement": { "deltaMilliseconds": 120 } },
-    "hardCuts": { "status": "Measured", "scoreFraction": 0.7, "measurement": { "meanAbsoluteErrorMilliseconds": 45, "comparedBoundaryCount": 2 } },
-    "motion": { "status": "Skipped", "reason": "InsufficientComparableData" },
-    "bpm": { "status": "Measured", "scoreFraction": 0.8, "measurement": { "deltaBeatsPerMinute": 3.5 } }
+    "cutTiming": { "status": "Measured", "scoreFraction": 0.9, "measurement": { "normalizedMeanAbsoluteError": 0.04, "meanAbsoluteErrorSeconds": 0.16, "comparedBoundaryCount": 4, "unmatchedShotCount": 1 } },
+    "shotDuration": { "status": "Measured", "scoreFraction": 0.8, "measurement": { "meanRelativeError": 0.12, "comparedShotCount": 5, "unmatchedShotCount": 1 } },
+    "transitions": { "status": "Measured", "scoreFraction": 0.7, "measurement": { "matchFraction": 0.7, "matchedCount": 7, "comparedCount": 10 } },
+    "motion": { "status": "Measured", "scoreFraction": 0.6, "measurement": { "matchFraction": 0.6, "matchedCount": 3, "comparedCount": 5 } },
+    "captions": { "status": "Skipped", "reason": "ReferenceMetricUnavailable" },
+    "bpm": { "status": "Measured", "scoreFraction": 0.5, "measurement": { "absoluteErrorBeatsPerMinute": 9 } }
   }
 }

@@ -29,6 +29,7 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
     private readonly decimal maximumTruePeakDbtp;
     private readonly TimeSpan audioAnalysisTimeout;
     private readonly int maxOutputBytes;
+    private readonly IStyleSimilarityCritique? styleSimilarityCritique;
 
     /// <summary>Создаёт исполнитель Critique с отдельным лимитом перемонтажей.</summary>
     public CritiqueStageExecutor(
@@ -42,7 +43,8 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
         IOutputAudioQualityAnalyzer? audioAnalyzer = null,
         decimal maximumTruePeakDbtp = -1m,
         TimeSpan? audioAnalysisTimeout = null,
-        int maxOutputBytes = 65_536)
+        int maxOutputBytes = 65_536,
+        IStyleSimilarityCritique? styleSimilarityCritique = null)
     {
         this.planStore = planStore ?? throw new ArgumentNullException(nameof(planStore));
         this.artifactStore = artifactStore ?? throw new ArgumentNullException(nameof(artifactStore));
@@ -58,6 +60,7 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
         if (this.audioAnalysisTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(audioAnalysisTimeout));
         if (maxOutputBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxOutputBytes));
         this.maxOutputBytes = maxOutputBytes;
+        this.styleSimilarityCritique = styleSimilarityCritique;
     }
 
     /// <inheritdoc />
@@ -196,6 +199,26 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
 
         bool audioPeakExceeded = measured.TruePeakDbtp is decimal truePeak
             && truePeak > maximumTruePeakDbtp;
+        StyleSimilarityCritiqueResult.Published? styleSimilarity = null;
+        if (job.StyleProfile?.ReferenceAnalysis is not null)
+        {
+            if (styleSimilarityCritique is null)
+            {
+                return StageExecutionResult.Permanent(
+                    "style_similarity.unavailable",
+                    "Style Similarity is required for the selected Style Profile but is unavailable.");
+            }
+            StyleSimilarityCritiqueResult similarityResult = await styleSimilarityCritique.EvaluateAndPublishAsync(
+                new StyleSimilarityCritiqueRequest(job.JobId, job.VariantId, job.StyleProfile, render, outputPath),
+                cancellationToken);
+            if (similarityResult is StyleSimilarityCritiqueResult.Failed similarityFailed)
+                return IsRetryableSimilarityFailure(similarityFailed.ErrorCode)
+                    ? StageExecutionResult.Retryable(similarityFailed.ErrorCode, similarityFailed.ErrorMessage)
+                    : StageExecutionResult.Permanent(similarityFailed.ErrorCode, similarityFailed.ErrorMessage);
+            if (similarityResult is StyleSimilarityCritiqueResult.Cancelled similarityCancelled)
+                return StageExecutionResult.Retryable(similarityCancelled.ErrorCode, similarityCancelled.ErrorMessage);
+            styleSimilarity = (StyleSimilarityCritiqueResult.Published)similarityResult;
+        }
         if (measured.BlackIntervals.IsEmpty && measured.FrozenIntervals.IsEmpty && !audioPeakExceeded)
         {
             string? reportError = await PublishObjectiveReportAsync(
@@ -206,6 +229,7 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
                 "accepted",
                 null,
                 remountNumber,
+                styleSimilarity,
                 cancellationToken);
             if (reportError is not null)
             {
@@ -285,6 +309,7 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
             "remount",
             correctedPlan.RevisionId,
             remountNumber,
+            styleSimilarity,
             cancellationToken);
         if (correctionReportError is not null)
         {
@@ -445,6 +470,10 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
         && Guid.TryParse(value.GetString(), out Guid actual)
         && actual == expected;
 
+    private static bool IsRetryableSimilarityFailure(string errorCode) =>
+        errorCode is "style_similarity.artifact_publish_failed"
+            or "style_similarity.artifact_register_failed";
+
     private async Task<string?> PublishObjectiveReportAsync(
         JobCreationRecord job,
         EditPlanRevision revision,
@@ -453,6 +482,7 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
         string decision,
         RevisionId? correctionRevisionId,
         int remountNumber,
+        StyleSimilarityCritiqueResult.Published? styleSimilarity,
         CancellationToken cancellationToken)
     {
         ArtifactRecord? existing = await artifactStore.FindLatestAsync(
@@ -469,7 +499,8 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
                 render,
                 decision,
                 correctionRevisionId,
-                remountNumber)
+                remountNumber,
+                styleSimilarity)
                 ? null
                 : "An immutable objective critique report already exists with different identity.";
         }
@@ -514,8 +545,15 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
             sourcePlanHash = revision.PlanHash,
             correctionRevisionId = correctionRevisionId?.ToString(),
             renderArtifactId = render.ArtifactId.ToString(),
+            styleSimilarityArtifactId = styleSimilarity?.ArtifactId.ToString(),
             remountNumber,
             decision,
+            technicalCorrectness = new { verdict = decision == "accepted" ? "Passed" : "Failed" },
+            visualQuality = new
+            {
+                verdict = styleSimilarity?.VisualQualityVerdict ?? "NotApplicable",
+                score = styleSimilarity?.Score
+            },
             truePeakDbtp = observation.TruePeakDbtp,
             maximumTruePeakDbtp,
             findings
@@ -554,7 +592,8 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
         ArtifactRecord render,
         string decision,
         RevisionId? correctionRevisionId,
-        int remountNumber)
+        int remountNumber,
+        StyleSimilarityCritiqueResult.Published? styleSimilarity)
     {
         if (string.IsNullOrWhiteSpace(report.MetadataJson)) return false;
         try
@@ -568,6 +607,7 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
                 && root.GetProperty("sourceRevisionId").GetString() == revision.RevisionId.ToString()
                 && root.GetProperty("sourcePlanHash").GetString() == revision.PlanHash
                 && root.GetProperty("renderArtifactId").GetString() == render.ArtifactId.ToString()
+                && root.GetProperty("styleSimilarityArtifactId").GetString() == styleSimilarity?.ArtifactId.ToString()
                 && root.GetProperty("decision").GetString() == decision
                 && root.TryGetProperty("remountNumber", out JsonElement storedRemount)
                 && storedRemount.ValueKind == JsonValueKind.Number

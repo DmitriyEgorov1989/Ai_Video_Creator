@@ -90,6 +90,60 @@ public sealed class CritiqueStageExecutorTests
     }
 
     [Fact]
+    public async Task LowStyleSimilarityKeepsTechnicalAcceptanceAndDoesNotRequestRemount()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"critic-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "data"));
+        try
+        {
+            ValidPlanFixture fixture = ValidPlanFixture.Create();
+            EditPlanRevision revision = new(
+                fixture.Plan.RevisionId,
+                fixture.Plan.JobId,
+                fixture.Plan.VariantId,
+                "plan-hash",
+                fixture.Plan,
+                0m,
+                null,
+                CreateAudit());
+            string outputPath = Path.Combine(root, "data", "render.mp4");
+            await File.WriteAllBytesAsync(outputPath, [1, 2, 3]);
+            ArtifactRecord render = CreateRender(revision, fixture.Plan.JobId, "data/render.mp4");
+            FakeArtifactStore artifacts = new(render);
+            ArtifactId similarityArtifactId = ArtifactId.New();
+            var similarity = new FakeStyleSimilarityCritique(similarityArtifactId);
+            CritiqueStageExecutor executor = new(
+                new FakePlanStore(revision),
+                artifacts,
+                new FakeObserver(),
+                root,
+                maxRemounts: 2,
+                styleSimilarityCritique: similarity);
+            var job = CreateJob(fixture, revision.RevisionId) with
+            {
+                StyleProfile = StyleProfileFixture.CreateV3()
+            };
+
+            StageExecutionResult result = await executor.ExecuteAsync(job, CancellationToken.None);
+
+            Assert.Equal(StageExecutionKind.Completed, result.Kind);
+            Assert.Equal(StageCompletionAction.Advance, result.CompletionAction);
+            Assert.Equal(1, similarity.CallCount);
+            ArtifactRecord report = Assert.Single(
+                artifacts.Registered,
+                artifact => artifact.ArtifactType == "objective-critique-report");
+            using JsonDocument document = JsonDocument.Parse(report.MetadataJson!);
+            Assert.Equal("Passed", document.RootElement.GetProperty("technicalCorrectness").GetProperty("verdict").GetString());
+            Assert.Equal("Failed", document.RootElement.GetProperty("visualQuality").GetProperty("verdict").GetString());
+            Assert.Equal(similarityArtifactId.ToString(), document.RootElement.GetProperty("styleSimilarityArtifactId").GetString());
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
     public async Task RepairableBlackIntervalCreatesRevisionAndRequestsRemount()
     {
         string root = Path.Combine(Path.GetTempPath(), $"critic-{Guid.NewGuid():N}");
@@ -243,6 +297,20 @@ public sealed class CritiqueStageExecutorTests
     {
         public Task<MultiSourceAnalysisResult?> ReadAsync(JobId jobId, CancellationToken cancellationToken) =>
             Task.FromResult<MultiSourceAnalysisResult?>(analysis);
+    }
+
+    private sealed class FakeStyleSimilarityCritique(ArtifactId artifactId) : IStyleSimilarityCritique
+    {
+        public int CallCount { get; private set; }
+
+        public Task<StyleSimilarityCritiqueResult> EvaluateAndPublishAsync(
+            StyleSimilarityCritiqueRequest request,
+            CancellationToken cancellationToken)
+        {
+            CallCount++;
+            return Task.FromResult<StyleSimilarityCritiqueResult>(
+                new StyleSimilarityCritiqueResult.Published(artifactId, new string('a', 64), 10m, "Failed"));
+        }
     }
 
     private sealed class FakePlanStore(EditPlanRevision revision) : IEditPlanRevisionStore

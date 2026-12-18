@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using VideoFactory.VideoProduction.Application.Media;
 using VideoFactory.VideoProduction.Application.Critique;
@@ -10,6 +11,8 @@ using VideoFactory.VideoProduction.Application.Rendering;
 using VideoFactory.VideoProduction.Application.Storage;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.Jobs;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
+using VideoFactory.VideoProduction.Domain.Validation;
 using VideoFactory.VideoProduction.Infrastructure.Storage;
 using VideoFactory.VideoProduction.Infrastructure.QualityAssurance;
 
@@ -577,6 +580,23 @@ public sealed class PackagingStageExecutor : IJobStageExecutor
             job.VariantId,
             "objective-critique-report",
             cancellationToken);
+        IReadOnlyList<ArtifactRecord> similarityReports = await artifactStore.ListAsync(
+            job.JobId,
+            job.VariantId,
+            "style-similarity",
+            cancellationToken);
+        ArtifactRecord? expectedReference = null;
+        if (job.StyleProfile?.ReferenceAnalysis is not null)
+        {
+            ArtifactRecord? profileArtifact = await artifactStore.GetAsync(
+                CreateStyleProfileArtifactId(job.StyleProfile),
+                cancellationToken);
+            if (profileArtifact?.ParentArtifactId is not ArtifactId referenceArtifactId)
+                return ("The selected Style Profile reference artifact is unavailable.", []);
+            expectedReference = await artifactStore.GetAsync(referenceArtifactId, cancellationToken);
+            if (expectedReference?.Sha256 is null)
+                return ("The selected Style Profile reference artifact is incomplete.", []);
+        }
         if (attempts.Count == 0)
             return ("The approved revision has no objective critic history.", []);
 
@@ -603,6 +623,19 @@ public sealed class PackagingStageExecutor : IJobStageExecutor
             if (!await ArtifactFileMatchesAsync(report, cancellationToken)
                 || !ReportMatchesAttempt(report, sourceRevision, attempt))
                 return ("Objective critic report does not match its persisted attempt.", []);
+            string? similarityArtifactId = ReadString(report.MetadataJson, "styleSimilarityArtifactId");
+            ArtifactRecord? similarity = similarityArtifactId is null
+                ? null
+                : similarityReports.SingleOrDefault(candidate => candidate.ArtifactId.ToString() == similarityArtifactId);
+            if (job.StyleProfile?.ReferenceAnalysis is not null && similarity is null)
+                return ("Style Similarity evidence is required for the selected Style Profile.", []);
+            if (similarityArtifactId is not null
+                && (similarity is null
+                    || similarity.ParentArtifactId != attemptRender.ArtifactId
+                    || !await ArtifactFileMatchesAsync(similarity, cancellationToken)
+                    || !await SimilarityReportMatchesAsync(
+                        similarity, attemptRender, expectedReference, job, cancellationToken)))
+                return ("Style Similarity evidence does not match its render.", []);
 
             chain.Add(new
             {
@@ -621,6 +654,70 @@ public sealed class PackagingStageExecutor : IJobStageExecutor
         if (finalAttempt.Status != "accepted" || finalAttempt.SourceRevisionId != approvedRevision.RevisionId)
             return ("The final critic attempt did not accept the approved revision.", []);
         return (null, chain);
+    }
+
+    private async Task<bool> SimilarityReportMatchesAsync(
+        ArtifactRecord similarity,
+        ArtifactRecord render,
+        ArtifactRecord? expectedReference,
+        JobCreationRecord job,
+        CancellationToken cancellationToken)
+    {
+        if (job.StyleProfile is null) return false;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(
+                await File.ReadAllBytesAsync(ResolvePath(similarity.RelativePath), cancellationToken));
+            JsonElement root = document.RootElement;
+            JsonElement rendered = root.GetProperty("renderedArtifact");
+            JsonElement reference = root.GetProperty("referenceArtifact");
+            JsonElement profile = root.GetProperty("styleProfile");
+            return GetJsonString(rendered, "id") == render.ArtifactId.ToString()
+                && GetJsonString(rendered, "sha256") == render.Sha256
+                && expectedReference is not null
+                && GetJsonString(reference, "id") == expectedReference.ArtifactId.ToString()
+                && GetJsonString(reference, "sha256") == expectedReference.Sha256
+                && GetJsonString(profile, "id") == job.StyleProfile.Id.ToString()
+                && GetJsonString(profile, "revisionId") == job.StyleProfile.RevisionId.ToString()
+                && GetJsonString(profile, "fingerprint") == job.StyleProfile.Fingerprint
+                && root.TryGetProperty("analyzer", out JsonElement analyzer)
+                && analyzer.ValueKind == JsonValueKind.Object
+                && root.TryGetProperty("thresholdsVersion", out JsonElement thresholds)
+                && thresholds.ValueKind == JsonValueKind.String
+                && StyleSimilarityContractValidator.ValidateSemantics(root).Count == 0;
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or KeyNotFoundException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadString(string? json, string name)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(json);
+            return document.RootElement.TryGetProperty(name, out JsonElement value)
+                && value.ValueKind == JsonValueKind.String
+                    ? value.GetString()
+                    : null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static string? GetJsonString(JsonElement parent, string name) =>
+        parent.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String
+            ? value.GetString()
+            : null;
+
+    private static ArtifactId CreateStyleProfileArtifactId(StyleProfile profile)
+    {
+        byte[] identity = Encoding.UTF8.GetBytes($"style-profile:{profile.Id}:{profile.RevisionId}");
+        return new ArtifactId(new Guid(SHA256.HashData(identity).AsSpan(0, 16)));
     }
 
     private async Task<bool> ArtifactFileMatchesAsync(ArtifactRecord artifact, CancellationToken cancellationToken)

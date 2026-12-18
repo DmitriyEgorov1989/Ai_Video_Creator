@@ -331,13 +331,13 @@ public static class VideoFactoryHost
             new StyleProfileArtifactPublisher(
                 services.GetRequiredService<IArtifactStore>(),
                 BuildWorkspaceRoot(services)));
-        builder.Services.AddSingleton<IReferenceStyleStructureAnalyzer>(services =>
+        builder.Services.AddSingleton<MimicAnalyzerHolder>(services =>
         {
             MimicOptions configured = services.GetRequiredService<IOptions<MimicOptions>>().Value;
             string workspaceRoot = BuildWorkspaceRoot(services);
             string mimicWorkspace = ResolveWorkspacePath(workspaceRoot, configured.WorkspacePath);
             Directory.CreateDirectory(mimicWorkspace);
-            var mimic = new MimicMcpReferenceStyleStructureAnalyzer(new MimicMcpAdapterOptions(
+            return new MimicAnalyzerHolder(new MimicMcpReferenceStyleStructureAnalyzer(new MimicMcpAdapterOptions(
                 ResolveNodeExecutablePath(workspaceRoot, configured.NodePath),
                 ResolveWorkspacePath(workspaceRoot, configured.ServerEntryPath),
                 mimicWorkspace,
@@ -345,12 +345,19 @@ public static class VideoFactoryHost
                 TimeSpan.FromSeconds(configured.ShutdownTimeoutSeconds),
                 configured.MaxOutputBytes,
                 configured.MaxConcurrentSessions,
-                TimeSpan.FromSeconds(configured.MaxReferenceDurationSeconds)));
-            return new PersistedReferenceStyleStructureAnalyzer(
-                mimic,
-                services.GetRequiredService<IArtifactStore>(),
-                workspaceRoot);
+                TimeSpan.FromSeconds(configured.MaxReferenceDurationSeconds))));
         });
+        builder.Services.AddSingleton<IReferenceStyleStructureAnalyzer>(services =>
+            new PersistedReferenceStyleStructureAnalyzer(
+                new NonOwningReferenceStyleAnalyzer(
+                    services.GetRequiredService<MimicAnalyzerHolder>().Analyzer),
+                services.GetRequiredService<IArtifactStore>(),
+                BuildWorkspaceRoot(services)));
+        builder.Services.AddSingleton<IStyleSimilarityCritique>(services =>
+            new StyleSimilarityCritique(
+                services.GetRequiredService<MimicAnalyzerHolder>().Analyzer,
+                services.GetRequiredService<IArtifactStore>(),
+                BuildWorkspaceRoot(services)));
         builder.Services.AddSingleton<CreateStyleProfileUseCase>();
         builder.Services.AddSingleton<ActivateStyleProfileUseCase>();
         builder.Services.AddSingleton<ListStyleProfilesUseCase>();
@@ -560,9 +567,10 @@ public static class VideoFactoryHost
                 services.GetRequiredService<ICritiqueAnalysisSource>(),
                 services.GetRequiredService<ICritiqueAttemptStore>(),
                 services.GetRequiredService<IOutputAudioQualityAnalyzer>(),
-                (decimal)audio.TruePeakDbtp,
-                TimeSpan.FromSeconds(timeouts.DecodeSeconds),
-                timeouts.MaxOutputBytes);
+                 (decimal)audio.TruePeakDbtp,
+                 TimeSpan.FromSeconds(timeouts.DecodeSeconds),
+                 timeouts.MaxOutputBytes,
+                 services.GetRequiredService<IStyleSimilarityCritique>());
         });
          builder.Services.AddSingleton<PackagingStageExecutor>(services =>
          {
@@ -866,5 +874,21 @@ public static class VideoFactoryHost
             options.TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss.fffK";
             options.UseUtcTimestamp = true;
         });
+    }
+
+    private sealed class MimicAnalyzerHolder(MimicMcpReferenceStyleStructureAnalyzer analyzer) : IDisposable
+    {
+        public MimicMcpReferenceStyleStructureAnalyzer Analyzer { get; } = analyzer;
+
+        public void Dispose() => Analyzer.Dispose();
+    }
+
+    private sealed class NonOwningReferenceStyleAnalyzer(IReferenceStyleStructureAnalyzer inner)
+        : IReferenceStyleStructureAnalyzer
+    {
+        public Task<ReferenceStyleStructureResult> AnalyzeAsync(
+            ReferenceStyleStructureRequest request,
+            CancellationToken cancellationToken) =>
+            inner.AnalyzeAsync(request, cancellationToken);
     }
 }

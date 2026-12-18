@@ -6,9 +6,9 @@ namespace VideoFactory.VideoProduction.Domain.Validation;
 public static class StyleSimilarityContractValidator
 {
     private const decimal FractionTolerance = 0.000000000001m;
-    private static readonly string[] MetricNames = ["duration", "hardCuts", "motion", "bpm"];
+    private static readonly string[] MetricNames = ["cutTiming", "shotDuration", "transitions", "motion", "captions", "bpm"];
 
-    /// <summary>Проверяет coverage, aggregate score и счётчики сопоставленных планов.</summary>
+    /// <summary>Проверяет coverage, aggregate score и счётчики сопоставленных измерений.</summary>
     /// <param name="document">Документ, уже прошедший структурную JSON Schema validation.</param>
     /// <returns>Список нарушений; пустой список означает семантически согласованный документ.</returns>
     public static IReadOnlyList<ValidationIssue> ValidateSemantics(JsonElement document)
@@ -36,47 +36,52 @@ public static class StyleSimilarityContractValidator
 
             if (status.GetString() != "Measured")
                 continue;
-            if (!metric.TryGetProperty("scoreFraction", out JsonElement score)
-                || !score.TryGetDecimal(out decimal scoreValue))
+            if (!metric.TryGetProperty("scoreFraction", out JsonElement metricScore)
+                || !metricScore.TryGetDecimal(out decimal metricScoreValue))
             {
                 issues.Add(new ValidationIssue("style_similarity.metric_invalid", $"metrics.{name}.scoreFraction", "A measured metric score is required."));
                 continue;
             }
 
             measuredCount++;
-            measuredScore += scoreValue;
+            measuredScore += metricScoreValue;
         }
 
-        decimal expectedCoverage = measuredCount / 4m;
+        decimal expectedCoverage = measuredCount / 6m;
         if (!document.TryGetProperty("coverageFraction", out JsonElement coverage)
             || !coverage.TryGetDecimal(out decimal coverageValue)
             || Math.Abs(coverageValue - expectedCoverage) > FractionTolerance)
         {
-            issues.Add(new ValidationIssue("style_similarity.coverage_mismatch", "coverageFraction", "Coverage must equal the fraction of four measured metrics."));
+            issues.Add(new ValidationIssue("style_similarity.coverage_mismatch", "coverageFraction", "Coverage must equal the fraction of six measured metrics."));
         }
 
-        decimal expectedScore = measuredCount == 0 ? 0m : measuredScore / measuredCount;
-        if (!document.TryGetProperty("scoreFraction", out JsonElement scoreFraction)
-            || !scoreFraction.TryGetDecimal(out decimal scoreFractionValue)
-            || Math.Abs(scoreFractionValue - expectedScore) > FractionTolerance)
+        decimal expectedScore = measuredScore / 6m * 100m;
+        if (!document.TryGetProperty("score", out JsonElement score)
+            || !score.TryGetDecimal(out decimal scoreValue)
+            || Math.Abs(scoreValue - expectedScore) > FractionTolerance)
         {
-            issues.Add(new ValidationIssue("style_similarity.score_mismatch", "scoreFraction", "Score must equal the arithmetic mean of measured metric scores."));
+            issues.Add(new ValidationIssue("style_similarity.score_mismatch", "score", "Score must equal the sum of six metric scores divided by six and multiplied by 100; skipped metrics contribute zero."));
         }
 
-        if (metrics.TryGetProperty("motion", out JsonElement motion)
-            && motion.TryGetProperty("status", out JsonElement motionStatus)
-            && motionStatus.ValueKind == JsonValueKind.String
-            && motionStatus.GetString() == "Measured"
-            && motion.TryGetProperty("measurement", out JsonElement measurement)
-            && measurement.TryGetProperty("matchedShotCount", out JsonElement matched)
+        ValidateMatchCounts(metrics, "transitions", issues);
+        ValidateMatchCounts(metrics, "motion", issues);
+        return issues;
+    }
+
+    private static void ValidateMatchCounts(JsonElement metrics, string metricName, List<ValidationIssue> issues)
+    {
+        if (metrics.TryGetProperty(metricName, out JsonElement metric)
+            && metric.TryGetProperty("status", out JsonElement status)
+            && status.ValueKind == JsonValueKind.String
+            && status.GetString() == "Measured"
+            && metric.TryGetProperty("measurement", out JsonElement measurement)
+            && measurement.TryGetProperty("matchedCount", out JsonElement matched)
             && matched.TryGetInt32(out int matchedCount)
-            && measurement.TryGetProperty("comparedShotCount", out JsonElement compared)
+            && measurement.TryGetProperty("comparedCount", out JsonElement compared)
             && compared.TryGetInt32(out int comparedCount)
             && matchedCount > comparedCount)
         {
-            issues.Add(new ValidationIssue("style_similarity.motion_count_invalid", "metrics.motion.measurement", "Matched shot count cannot exceed compared shot count."));
+            issues.Add(new ValidationIssue($"style_similarity.{metricName}_count_invalid", $"metrics.{metricName}.measurement", "Matched shot count cannot exceed compared shot count."));
         }
-
-        return issues;
     }
 }
