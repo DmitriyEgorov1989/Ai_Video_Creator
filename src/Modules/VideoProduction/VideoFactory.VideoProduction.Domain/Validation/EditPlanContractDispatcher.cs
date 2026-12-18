@@ -705,6 +705,9 @@ public static class EditPlanContractDispatcher
 
         if (!HasKnownString(presentation, "palette", "Neutral", "Warm", "Cool", "Vibrant", "Muted"))
             issues.Add(new ValidationIssue("style_profile.palette_invalid", "presentation.palette", "Presentation palette is invalid."));
+        if (document.GetProperty("schemaVersion").GetInt32() == 6
+            && !HasKnownString(presentation, "fontPreset", "Inter"))
+            issues.Add(new ValidationIssue("style_profile.font_preset_invalid", "presentation.fontPreset", "V6 requires a bundled font preset."));
         if (!presentation.TryGetProperty("captions", out JsonElement captions)
             || captions.ValueKind != JsonValueKind.Object
             || !HasKnownString(captions, "layout", "None", "LowerThird", "Center", "FullFrame")

@@ -21,10 +21,22 @@
     "profile": { "$ref": "edit-plan.v5.schema.json#/properties/profile" },
     "style": { "$ref": "edit-plan.v5.schema.json#/properties/style" },
     "styleProfile": { "$ref": "edit-plan.v5.schema.json#/properties/styleProfile" },
-    "presentation": { "$ref": "edit-plan.v5.schema.json#/properties/presentation" },
+    "presentation": { "$ref": "#/$defs/presentation" },
     "styleExecution": { "$ref": "#/$defs/styleExecution" }
   },
   "$defs": {
+    "presentation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["palette", "captions", "transition", "zoom", "fontPreset"],
+      "properties": {
+        "palette": { "$ref": "edit-plan.v5.schema.json#/$defs/presentation/properties/palette" },
+        "captions": { "$ref": "edit-plan.v5.schema.json#/$defs/presentationCaptions" },
+        "transition": { "$ref": "edit-plan.v5.schema.json#/$defs/presentationTransition" },
+        "zoom": { "$ref": "edit-plan.v5.schema.json#/$defs/presentationZoom" },
+        "fontPreset": { "const": "Inter" }
+      }
+    },
     "range": {
       "type": "object",
       "additionalProperties": false,

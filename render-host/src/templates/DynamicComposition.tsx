@@ -1,7 +1,10 @@
 import React from "react";
-import { AbsoluteFill, Audio, interpolate, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
+import { loadFont } from "@remotion/google-fonts/Inter";
+import { AbsoluteFill, Audio, Freeze, interpolate, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
 import type { Caption, EditPlan, EditPlanV2, EditPlanV3, EditPlanV4, EditPlanV5, EditPlanV6, OutputRange, RenderRequest, SourceMapping, SourceTimeRange } from "../contracts.js";
-import { captionPresentation, paletteTokens, presentationZoomScale, transitionPresentation } from "./presentation.js";
+import { captionPresentation, captionTokenPresentation, fontFamilyForPreset, motionAtFrame, paletteTokens, presentationZoomScale, transitionPresentation, transitionPresentationV6 } from "./presentation.js";
+
+loadFont("normal", { weights: ["400", "600", "700", "800"], subsets: ["cyrillic", "latin"] });
 
 type V1Clip = EditPlan["video"]["clips"][number];
 type V2Clip = EditPlanV2["video"]["clips"][number];
@@ -53,13 +56,16 @@ function clipStyle(clip: V1Clip | V2Clip, width: number, height: number, frame: 
   }
 
   const crop = resolveCrop(clip, frame);
-  const styleMotion = isV6(plan) ? resolveStyleMotion(plan, frame) : {scale: 1, panX: 0, panY: 0};
-  const zoomEffect = isModern(plan) ? activeEffect(plan, "dynamicZoom", frame) : undefined;
+  const styleShot = isV6(plan)
+    ? plan.styleExecution.shots.find((item) => frame >= item.output.startFrame && frame < item.output.endFrame)
+    : undefined;
+  const styleMotion = motionAtFrame(styleShot?.motionKeyframes ?? [], frame);
+  const zoomEffect = isModern(plan) && !isV6(plan) ? activeEffect(plan, "dynamicZoom", frame) : undefined;
   const effectProgress = zoomEffect?.output
     ? (frame - zoomEffect.output.startFrame) / Math.max(1, zoomEffect.output.endFrame - zoomEffect.output.startFrame - 1)
     : 0;
   const cropZoom = crop.zoom * (1 + (zoomEffect?.parameters.amount ?? 0) * effectProgress);
-  const zoom = (isV5(plan) ? presentationZoomScale(cropZoom, plan.presentation.zoom.amount) : cropZoom) * styleMotion.scale;
+  const zoom = (isV5(plan) && !isV6(plan) ? presentationZoomScale(cropZoom, plan.presentation.zoom.amount) : cropZoom) * styleMotion.scale;
   const focalX = Math.max(0, Math.min(1, crop.focalX + styleMotion.panX));
   const focalY = Math.max(0, Math.min(1, crop.focalY + styleMotion.panY));
   return {
@@ -70,36 +76,6 @@ function clipStyle(clip: V1Clip | V2Clip, width: number, height: number, frame: 
     transform: zoom === 1 ? undefined : `scale(${zoom})`,
     transformOrigin: `${focalX * 100}% ${focalY * 100}%`,
   };
-}
-
-function resolveStyleMotion(plan: EditPlanV6, frame: number): {scale: number; panX: number; panY: number} {
-  const shot = plan.styleExecution.shots.find((item) => frame >= item.output.startFrame && frame < item.output.endFrame);
-  const keyframes = shot?.motionKeyframes;
-  if (!keyframes?.length) return {scale: 1, panX: 0, panY: 0};
-  const rightIndex = keyframes.findIndex((keyframe) => keyframe.outputFrame >= frame);
-  if (rightIndex <= 0) return rightIndex === 0 ? keyframes[0] : keyframes[keyframes.length - 1];
-  const left = keyframes[rightIndex - 1];
-  const right = keyframes[rightIndex];
-  const rawProgress = (frame - left.outputFrame) / Math.max(1, right.outputFrame - left.outputFrame);
-  const progress = right.easing === "ease-in-out"
-    ? rawProgress * rawProgress * (3 - 2 * rawProgress)
-    : rawProgress;
-  return {
-    scale: left.scale + (right.scale - left.scale) * progress,
-    panX: left.panX + (right.panX - left.panX) * progress,
-    panY: left.panY + (right.panY - left.panY) * progress,
-  };
-}
-
-function wipeClipPath(direction: EditPlanV6["styleExecution"]["transitions"][number]["direction"], progress: number): string | undefined {
-  const hidden = (1 - progress) * 100;
-  switch (direction) {
-    case "left": return `inset(0 ${hidden}% 0 0)`;
-    case "right": return `inset(0 0 0 ${hidden}%)`;
-    case "up": return `inset(0 0 ${hidden}% 0)`;
-    case "down": return `inset(${hidden}% 0 0 0)`;
-    default: return undefined;
-  }
 }
 
 function resolveCrop(clip: V2Clip, frame: number): { focalX: number; focalY: number; zoom: number } {
@@ -162,24 +138,49 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
       && frame >= item.boundaryFrame - item.durationFrames
       && frame < item.boundaryFrame)
     : undefined;
-  const v6TransitionProgress = v6Transition
-    ? (frame - (v6Transition.boundaryFrame - v6Transition.durationFrames)) / v6Transition.durationFrames
-    : 0;
+  const v6TransitionStyle = v6Transition ? transitionPresentationV6(v6Transition, frame) : null;
+  const incomingClip = v6Transition
+    ? plan.video.clips.find((item) => item.output.startFrame === v6Transition.boundaryFrame)
+    : undefined;
+  const incomingSource = incomingClip ? clipAsset(incomingClip, request) : undefined;
   const v6CaptionToken = isV6(plan)
     ? plan.styleExecution.captionTokens.find((item) => frame >= item.output.startFrame && frame < item.output.endFrame)
     : undefined;
 
   return (
-    <AbsoluteFill style={{ backgroundColor: theme, color: foreground, fontFamily: "Arial, sans-serif" }}>
+    <AbsoluteFill style={{
+      backgroundColor: v6TransitionStyle?.backgroundColor ?? theme,
+      color: foreground,
+      fontFamily: isV6(plan) ? fontFamilyForPreset(plan.presentation.fontPreset) : "Arial, sans-serif",
+    }}>
       {source && clip ? (
-        <Sequence from={clip.output.startFrame} durationInFrames={clip.output.endFrame - clip.output.startFrame}>
-          <OffthreadVideo
-            src={source.path}
-            muted
-            startFrom={sourceTimestampToCompositionFrame(clipSource(clip).startMicroseconds, fps)}
-            style={clipStyle(clip, width, height, frame, plan)}
-          />
-        </Sequence>
+        <AbsoluteFill style={v6TransitionStyle?.outgoing}>
+          <Sequence from={clip.output.startFrame} durationInFrames={clip.output.endFrame - clip.output.startFrame}>
+            <OffthreadVideo
+              src={source.path}
+              muted
+              startFrom={sourceTimestampToCompositionFrame(clipSource(clip).startMicroseconds, fps)}
+              style={clipStyle(clip, width, height, frame, plan)}
+            />
+          </Sequence>
+        </AbsoluteFill>
+      ) : null}
+      {v6Transition && v6TransitionStyle && incomingClip && incomingSource ? (
+        <AbsoluteFill style={v6TransitionStyle.incoming}>
+          <Sequence
+            from={v6Transition.boundaryFrame - v6Transition.durationFrames}
+            durationInFrames={v6Transition.durationFrames}
+          >
+            <Freeze frame={0}>
+              <OffthreadVideo
+                src={incomingSource.path}
+                muted
+                startFrom={sourceTimestampToCompositionFrame(clipSource(incomingClip).startMicroseconds, fps)}
+                style={clipStyle(incomingClip, width, height, v6Transition.boundaryFrame, plan)}
+              />
+            </Freeze>
+          </Sequence>
+        </AbsoluteFill>
       ) : null}
       {transition?.output ? (
         <AbsoluteFill style={{
@@ -188,17 +189,6 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
         }} />
       ) : null}
       {v5TransitionStyle ? <AbsoluteFill style={v5TransitionStyle} /> : null}
-      {v6Transition ? <AbsoluteFill style={{
-        backgroundColor: v6Transition.kind === "dissolve" ? foreground : theme,
-        opacity: v6Transition.kind === "cut"
-          ? 0
-          : v6Transition.kind === "fade"
-            ? Math.sin(v6TransitionProgress * Math.PI)
-            : Math.sin(v6TransitionProgress * Math.PI) * 0.65,
-        clipPath: v6Transition.kind === "wipe"
-          ? wipeClipPath(v6Transition.direction, v6TransitionProgress)
-          : undefined,
-      }} /> : null}
       {audio && !isModern(plan) ? plan.audio.sourceClips.map((audioClip) => {
         const videoClip = plan.video.clips.find((item) => item.segmentId === audioClip.segmentId);
         if (!videoClip) return null;
@@ -260,22 +250,7 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
               ? captionOpacity(frame, caption.output)
               : 1,
             ...v5CaptionStyle,
-            ...(v6CaptionToken ? {
-              top: v6CaptionToken.bbox.y * height,
-              bottom: undefined,
-              left: v6CaptionToken.bbox.x * width,
-              right: undefined,
-              width: v6CaptionToken.bbox.width * width,
-              minHeight: v6CaptionToken.bbox.height * height,
-              fontSize: v6CaptionToken.relativeSize * height,
-              textTransform: v6CaptionToken.casing === "upper"
-                ? "uppercase"
-                : v6CaptionToken.casing === "lower"
-                  ? "lowercase"
-                  : v6CaptionToken.casing === "title"
-                    ? "capitalize"
-                    : "none",
-            } satisfies React.CSSProperties : {}),
+            ...(v6CaptionToken ? captionTokenPresentation(v6CaptionToken, width, height) : {}),
           }}>
             {captionGroup
               ? captionGroup.words.map((word, index) => (

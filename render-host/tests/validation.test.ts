@@ -189,6 +189,60 @@ test("accepts Edit Plan V6 and rejects invalid frame-only style execution", asyn
   assert.ok(validateRenderRequest(request).some((item) => item.code === "property_unknown"));
 });
 
+test("requires the bundled V6 font preset and rejects arbitrary fonts", async () => {
+  const request = validRenderV2Request();
+  const plan = JSON.parse(await readFile(resolve(process.cwd(), "../contracts/fixtures/edit-plan.v6.valid.json"), "utf8"));
+  request.plan = plan;
+  (request.assets as unknown[]).pop();
+
+  delete plan.presentation.fontPreset;
+  assert.ok(validateRenderRequest(request).some((item) => item.path === "plan.presentation.fontPreset"));
+
+  plan.presentation.fontPreset = "Inter";
+  assert.deepEqual(validateRenderRequest(request), []);
+
+  plan.presentation.fontPreset = "C:/Windows/Fonts/arial.ttf";
+  assert.ok(validateRenderRequest(request).some((item) => item.path === "plan.presentation.fontPreset"));
+});
+
+test("rejects V6 operations that the dynamic template cannot execute", async () => {
+  const request = validRenderV2Request();
+  const plan = JSON.parse(await readFile(resolve(process.cwd(), "../contracts/fixtures/edit-plan.v6.valid.json"), "utf8"));
+  request.plan = plan;
+  (request.assets as unknown[]).pop();
+
+  plan.effects = [{ type: "speed", parameters: { rate: 2 } }];
+  assert.ok(validateRenderExecution(request as unknown as RenderRequest).some((item) => item.path === "plan.effects[0]"));
+
+  plan.effects = [{ type: "blur", parameters: { amount: 0.5 } }];
+  assert.ok(validateRenderExecution(request as unknown as RenderRequest).some((item) => item.path === "plan.effects[0]"));
+
+  plan.effects = [];
+  plan.audio.musicAssetId = "master-1";
+  assert.ok(validateRenderExecution(request as unknown as RenderRequest).some((item) => item.path === "plan.audio.musicAssetId"));
+
+  plan.audio.musicAssetId = null;
+  plan.overlays = { items: [{ type: "text", text: "Unsafe overlay" }] };
+  assert.ok(validateRenderExecution(request as unknown as RenderRequest).some((item) => item.path === "plan.overlays"));
+});
+
+test("rejects a soft V6 transition without outgoing and incoming clip boundaries", async () => {
+  const request = validRenderV2Request();
+  const plan = JSON.parse(await readFile(resolve(process.cwd(), "../contracts/fixtures/edit-plan.v6.valid.json"), "utf8"));
+  request.plan = plan;
+  (request.assets as unknown[]).pop();
+  plan.styleExecution.transitions[0] = {
+    boundaryFrame: 20,
+    kind: "dissolve",
+    durationFrames: 6,
+    direction: "none",
+  };
+
+  assert.ok(validateRenderExecution(request as unknown as RenderRequest).some(
+    (item) => item.path === "plan.styleExecution.transitions[0].boundaryFrame",
+  ));
+});
+
 test("rejects V2 assets without videoPath and request-plan version mismatches", () => {
   const request = validRenderV2Request();
   const assets = request.assets as Array<Record<string, unknown>>;

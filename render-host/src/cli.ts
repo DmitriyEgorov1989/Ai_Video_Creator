@@ -2,7 +2,7 @@
 import { readRenderRequest, renderRequest, RenderHostError } from "./render.js";
 import { emit } from "./events.js";
 import { templates } from "./templates.js";
-import { validateRenderRequest } from "./validate.js";
+import { validateRenderExecution, validateRenderRequest } from "./validate.js";
 
 async function main(args: string[]): Promise<number> {
   const command = args[0];
@@ -28,6 +28,10 @@ async function main(args: string[]): Promise<number> {
     const issues = validateRenderRequest(request);
     if (issues.length > 0) {
       throw new RenderHostError("request_invalid", issues.map((item) => `${item.code} at ${item.path}: ${item.message}`).join("; "));
+    }
+    const executionIssues = validateRenderExecution(request);
+    if (executionIssues.length > 0) {
+      throw new RenderHostError("plan_execution_unsupported", executionIssues.map((item) => `${item.code} at ${item.path}: ${item.message}`).join("; "));
     }
     if (command === "validate") {
       emit({ type: "completed", outputPath: request.outputPath, durationFrames: request.plan.output.durationFrames });

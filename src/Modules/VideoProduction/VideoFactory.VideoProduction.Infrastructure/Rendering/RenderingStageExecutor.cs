@@ -607,6 +607,7 @@ internal static class RenderRequestContractProjection
             ?? throw new InvalidOperationException("Edit Plan V6 requires a style execution projection.");
         JsonObject document = BuildV5Plan(plan, presentation, audit, renderSources).AsObject();
         document["schemaVersion"] = 6;
+        document["presentation"]!["fontPreset"] = "Inter";
         document["styleExecution"] = JsonSerializer.SerializeToNode(new
         {
             projectionVersion = execution.ProjectionVersion,

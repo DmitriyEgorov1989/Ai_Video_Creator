@@ -46,6 +46,7 @@
   },
   "presentation": {
     "palette": "Warm",
+    "fontPreset": "Inter",
     "captions": { "layout": "LowerThird", "preset": "emphasis" },
     "transition": { "kind": "Cut", "durationFrames": 0 },
     "zoom": { "amount": 0.1 }

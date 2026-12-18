@@ -83,6 +83,12 @@ const v6Request = createV6Request();
 await writeFile(join(directory, "style-v6.request.json"), JSON.stringify(v6Request, null, 2));
 await renderRequest(v6Request);
 await verifyMp4(v6Request, 0.8);
+const v6FirstPixel = await readPixel(v6Request.outputPath, 0.03);
+const v6TransitionPixel = await readPixel(v6Request.outputPath, 0.3);
+const v6IncomingPixel = await readPixel(v6Request.outputPath, 0.6);
+assert.ok(v6FirstPixel[0] > v6FirstPixel[2] * 2, `Expected no transition on frame 0, got ${v6FirstPixel.join(",")}`);
+assert.ok(v6TransitionPixel[0] > 30 && v6TransitionPixel[2] > 30, `Expected outgoing/incoming transition mix, got ${v6TransitionPixel.join(",")}`);
+assert.ok(v6IncomingPixel[2] > v6IncomingPixel[0] * 2, `Expected incoming clip after transition, got ${v6IncomingPixel.join(",")}`);
 
 for (let index = 1; index < presentationPixels.length; index += 1) {
   const difference = presentationPixels[index].reduce(
@@ -159,6 +165,8 @@ function createV6Request(): RenderRequest {
   const plan: EditPlanV6 = {
     ...base.plan as EditPlanV5,
     schemaVersion: 6,
+    output: { width: 1080, height: 1920, frameRate: { numerator: 30, denominator: 1 }, durationFrames: 24 },
+    presentation: {...(base.plan as EditPlanV5).presentation, fontPreset: "Inter"},
     styleExecution: {
       projectionVersion: 1,
       recipeIdentity: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -198,9 +206,15 @@ function createV6Request(): RenderRequest {
 async function verifyMp4(renderRequestValue: RenderRequest, expectedDurationSeconds: number): Promise<void> {
   const outputStats = await stat(renderRequestValue.outputPath);
   assert.ok(outputStats.size > 0, `Expected non-empty output: ${renderRequestValue.outputPath}`);
-  const probe = JSON.parse((await execFileAsync("ffprobe", ["-v", "error", "-show_entries", "format=duration:stream=codec_type", "-of", "json", renderRequestValue.outputPath])).stdout);
+  const probe = JSON.parse((await execFileAsync("ffprobe", ["-v", "error", "-count_frames", "-show_entries", "format=duration:stream=codec_type,codec_name,width,height,r_frame_rate,nb_read_frames", "-of", "json", renderRequestValue.outputPath])).stdout);
   assert.equal(probe.streams.filter((stream: { codec_type: string }) => stream.codec_type === "video").length, 1);
   assert.equal(probe.streams.filter((stream: { codec_type: string }) => stream.codec_type === "audio").length, 1);
+  const video = probe.streams.find((stream: { codec_type: string }) => stream.codec_type === "video");
+  assert.equal(video.codec_name, "h264");
+  assert.equal(video.width, renderRequestValue.plan.output.width);
+  assert.equal(video.height, renderRequestValue.plan.output.height);
+  assert.equal(video.r_frame_rate, `${renderRequestValue.plan.output.frameRate.numerator}/${renderRequestValue.plan.output.frameRate.denominator}`);
+  assert.equal(Number(video.nb_read_frames), renderRequestValue.plan.output.durationFrames);
   assert.ok(Math.abs(Number(probe.format.duration) - expectedDurationSeconds) <= 0.1, `Unexpected duration for ${renderRequestValue.outputPath}: ${probe.format.duration}`);
   await execFileAsync("ffmpeg", ["-v", "error", "-i", renderRequestValue.outputPath, "-f", "null", "-"]);
   const temporaryOutput = join(directory, `.${renderRequestValue.jobId}-${renderRequestValue.variantId}.rendering.mp4`);

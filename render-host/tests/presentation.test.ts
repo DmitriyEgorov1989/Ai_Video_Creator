@@ -2,10 +2,36 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {
   captionPresentation,
+  captionTokenPresentation,
+  fontFamilyForPreset,
+  motionAtFrame,
   paletteTokens,
   presentationZoomScale,
   transitionPresentation,
+  transitionPresentationV6,
 } from "../src/templates/presentation.js";
+
+test("maps the closed V6 font preset to the bundled family", () => {
+  assert.equal(fontFamilyForPreset("Inter"), "Inter");
+});
+
+test("maps measured V6 caption geometry to an exact border box", () => {
+  const style = captionTokenPresentation({
+    output: { startFrame: 0, endFrame: 30 },
+    bbox: { x: 0.1, y: 0.7, width: 0.8, height: 0.15 },
+    relativeSize: 0.08,
+    band: "lower",
+    casing: "upper",
+  }, 1080, 1920);
+
+  assert.equal(style.left, 108);
+  assert.equal(style.top, 1344);
+  assert.equal(style.width, 864);
+  assert.equal(style.height, 288);
+  assert.equal(style.fontSize, 153.6);
+  assert.equal(style.textTransform, "uppercase");
+  assert.equal(style.boxSizing, "border-box");
+});
 
 test("maps every V5 palette to distinct hardcoded tokens", () => {
   const palettes = ["Neutral", "Warm", "Cool", "Vibrant", "Muted"] as const;
@@ -50,6 +76,27 @@ test("maps transitions to distinct bounded frame-driven presentation", () => {
   assert.match(String(wipe.transform), /^translateX\(/);
   assert.notDeepEqual(dissolveStart, fade);
   assert.notDeepEqual(fade, wipe);
+});
+
+test("crossfades outgoing and incoming clips only before a V6 boundary", () => {
+  const transition = { boundaryFrame: 30, kind: "dissolve", durationFrames: 6, direction: "none" } as const;
+
+  assert.equal(transitionPresentationV6(transition, 0), null);
+  assert.equal(transitionPresentationV6({...transition, kind: "cut", durationFrames: 0}, 29), null);
+  assert.deepEqual(transitionPresentationV6(transition, 27), {
+    outgoing: {},
+    incoming: { opacity: 0.6 },
+  });
+  assert.equal(transitionPresentationV6({...transition, kind: "fade"}, 27)?.backgroundColor, "#000000");
+});
+
+test("interpolates the V6 motion trajectory at the composition frame", () => {
+  const keyframes = [
+    { outputFrame: 0, scale: 1, panX: -0.1, panY: 0, easing: "linear" },
+    { outputFrame: 10, scale: 1.2, panX: 0.1, panY: 0.2, easing: "linear" },
+  ] as const;
+
+  assert.deepEqual(motionAtFrame(keyframes, 5), { scale: 1.1, panX: 0, panY: 0.1 });
 });
 
 test("bounds presentation zoom before combining it with crop zoom", () => {

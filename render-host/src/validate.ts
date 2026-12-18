@@ -486,7 +486,47 @@ function validateV6StyleExecution(value: Record<string, unknown>, duration: numb
 }
 
 export function validateRenderExecution(request: RenderRequest): ValidationIssue[] {
-  return [];
+  if (request.plan.schemaVersion !== 6) return [];
+
+  const issues: ValidationIssue[] = [];
+  if ("overlays" in request.plan) {
+    issues.push(issue(
+      "operation_unsupported",
+      "plan.overlays",
+      "V6 does not execute overlay operations.",
+    ));
+  }
+  request.plan.effects.forEach((effect, index) => {
+    if (effect.type === "speed" || effect.type === "blur") {
+      issues.push(issue(
+        "operation_unsupported",
+        `plan.effects[${index}]`,
+        `V6 does not execute the '${effect.type}' operation.`,
+      ));
+    }
+  });
+  if (request.plan.audio.musicAssetId != null
+    || request.plan.audio.musicGain != null
+    || request.plan.audio.ducking != null) {
+    issues.push(issue(
+      "operation_unsupported",
+      "plan.audio.musicAssetId",
+      "V6 does not execute music operations.",
+    ));
+  }
+  request.plan.styleExecution.transitions.forEach((transition, index) => {
+    if (transition.kind === "cut") return;
+    const hasOutgoing = request.plan.video.clips.some((clip) => clip.output.endFrame === transition.boundaryFrame);
+    const hasIncoming = request.plan.video.clips.some((clip) => clip.output.startFrame === transition.boundaryFrame);
+    if (!hasOutgoing || !hasIncoming) {
+      issues.push(issue(
+        "transition_boundary_unsupported",
+        `plan.styleExecution.transitions[${index}].boundaryFrame`,
+        "A soft V6 transition must join outgoing and incoming clips.",
+      ));
+    }
+  });
+  return issues;
 }
 
 function closedObject(
@@ -528,7 +568,14 @@ function validateV5Presentation(value: Record<string, unknown>, issues: Validati
   }
 
   const presentation = value.presentation;
-  if (!closedObject(presentation, "plan.presentation", ["palette", "captions", "transition", "zoom"], issues)) return;
+  const isV6 = value.schemaVersion === 6;
+  const allowedProperties = isV6
+    ? ["palette", "captions", "transition", "zoom", "fontPreset"]
+    : ["palette", "captions", "transition", "zoom"];
+  if (!closedObject(presentation, "plan.presentation", allowedProperties, issues)) return;
+  if (isV6 && presentation.fontPreset !== "Inter") {
+    issues.push(issue("font_preset_invalid", "plan.presentation.fontPreset", "V6 requires a bundled font preset."));
+  }
   if (!["Neutral", "Warm", "Cool", "Vibrant", "Muted"].includes(String(presentation.palette))) issues.push(issue("enum_unknown", "plan.presentation.palette", "Unknown presentation palette."));
   if (closedObject(presentation.captions, "plan.presentation.captions", ["layout", "preset"], issues)) {
     if (!["None", "LowerThird", "Center", "FullFrame"].includes(String(presentation.captions.layout))) issues.push(issue("enum_unknown", "plan.presentation.captions.layout", "Unknown caption layout."));

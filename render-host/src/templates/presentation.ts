@@ -1,9 +1,12 @@
 import type React from "react";
-import type { CaptionPreset, EditPlanV5 } from "../contracts.js";
+import type { CaptionPreset, EditPlanV5, EditPlanV6 } from "../contracts.js";
 
 type Palette = EditPlanV5["presentation"]["palette"];
 type CaptionLayout = EditPlanV5["presentation"]["captions"]["layout"];
 type TransitionKind = EditPlanV5["presentation"]["transition"]["kind"];
+type CaptionTokenV6 = EditPlanV6["styleExecution"]["captionTokens"][number];
+type TransitionV6 = EditPlanV6["styleExecution"]["transitions"][number];
+type MotionKeyframeV6 = EditPlanV6["styleExecution"]["shots"][number]["motionKeyframes"][number];
 
 export interface PaletteTokens {
   background: string;
@@ -21,6 +24,61 @@ const palettes: Record<Palette, PaletteTokens> = {
 
 export function paletteTokens(palette: Palette): PaletteTokens {
   return palettes[palette];
+}
+
+export function fontFamilyForPreset(fontPreset: EditPlanV6["presentation"]["fontPreset"]): string {
+  return fontPreset;
+}
+
+export function captionTokenPresentation(
+  token: CaptionTokenV6,
+  width: number,
+  height: number,
+): React.CSSProperties {
+  const textTransform = token.casing === "upper"
+    ? "uppercase"
+    : token.casing === "lower"
+      ? "lowercase"
+      : token.casing === "title"
+        ? "capitalize"
+        : "none";
+  return {
+    top: token.bbox.y * height,
+    bottom: "auto",
+    left: token.bbox.x * width,
+    right: "auto",
+    width: token.bbox.width * width,
+    height: token.bbox.height * height,
+    minHeight: 0,
+    boxSizing: "border-box",
+    display: "block",
+    transform: "none",
+    fontSize: token.relativeSize * height,
+    textTransform,
+  };
+}
+
+export function motionAtFrame(
+  keyframes: readonly MotionKeyframeV6[],
+  frame: number,
+): { scale: number; panX: number; panY: number } {
+  if (keyframes.length === 0) return { scale: 1, panX: 0, panY: 0 };
+  const rightIndex = keyframes.findIndex((keyframe) => keyframe.outputFrame >= frame);
+  if (rightIndex <= 0) {
+    const keyframe = rightIndex === 0 ? keyframes[0] : keyframes[keyframes.length - 1];
+    return { scale: keyframe.scale, panX: keyframe.panX, panY: keyframe.panY };
+  }
+  const left = keyframes[rightIndex - 1];
+  const right = keyframes[rightIndex];
+  const rawProgress = (frame - left.outputFrame) / Math.max(1, right.outputFrame - left.outputFrame);
+  const progress = right.easing === "ease-in-out"
+    ? rawProgress * rawProgress * (3 - 2 * rawProgress)
+    : rawProgress;
+  return {
+    scale: left.scale + (right.scale - left.scale) * progress,
+    panX: left.panX + (right.panX - left.panX) * progress,
+    panY: left.panY + (right.panY - left.panY) * progress,
+  };
 }
 
 export function captionPresentation(
@@ -87,6 +145,38 @@ export function transitionPresentation(
     clipPath: `inset(0 ${progress * 100}% 0 0)`,
     transform: `translateX(${progress * -100}%)`,
   };
+}
+
+export function transitionPresentationV6(
+  transition: TransitionV6,
+  frame: number,
+): { outgoing: React.CSSProperties; incoming: React.CSSProperties; backgroundColor?: string } | null {
+  if (transition.kind === "cut" || transition.durationFrames <= 0) return null;
+  const startFrame = transition.boundaryFrame - transition.durationFrames;
+  if (frame < startFrame || frame >= transition.boundaryFrame) return null;
+  const progress = transition.durationFrames === 1
+    ? 1
+    : (frame - startFrame) / (transition.durationFrames - 1);
+  if (transition.kind === "dissolve") {
+    return { outgoing: {}, incoming: { opacity: progress } };
+  }
+  if (transition.kind === "fade") {
+    return {
+      outgoing: { opacity: 1 - Math.min(1, progress * 2) },
+      incoming: { opacity: Math.max(0, progress * 2 - 1) },
+      backgroundColor: "#000000",
+    };
+  }
+
+  const hidden = (1 - progress) * 100;
+  const clipPath = transition.direction === "left"
+    ? `inset(0 ${hidden}% 0 0)`
+    : transition.direction === "right"
+      ? `inset(0 0 0 ${hidden}%)`
+      : transition.direction === "up"
+        ? `inset(0 0 ${hidden}% 0)`
+        : `inset(${hidden}% 0 0 0)`;
+  return { outgoing: {}, incoming: { clipPath } };
 }
 
 export function presentationZoomScale(cropZoom: number, amount: number): number {

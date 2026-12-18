@@ -133,8 +133,9 @@ export type EditPlanV5 = Omit<EditPlanV4, "schemaVersion"> & {
 export type MotionPresetV6 = "static" | "subtle-pan" | "subtle-zoom" | "subtle-zoom-pan";
 export type MotionEasingV6 = "linear" | "ease-in-out";
 
-export type EditPlanV6 = Omit<EditPlanV5, "schemaVersion"> & {
+export type EditPlanV6 = Omit<EditPlanV5, "schemaVersion" | "presentation"> & {
   schemaVersion: 6;
+  presentation: EditPlanV5["presentation"] & { fontPreset: "Inter" };
   styleExecution: {
     projectionVersion: 1;
     recipeIdentity: string;

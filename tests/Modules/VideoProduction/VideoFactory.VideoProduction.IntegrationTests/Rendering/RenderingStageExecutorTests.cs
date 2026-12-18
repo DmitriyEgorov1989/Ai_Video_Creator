@@ -259,6 +259,7 @@ public sealed class RenderingStageExecutorTests
             }
             if (styleExecution)
             {
+                Assert.Equal("Inter", serializedPlan.GetProperty("presentation").GetProperty("fontPreset").GetString());
                 JsonElement execution = serializedPlan.GetProperty("styleExecution");
                 Assert.Equal(1, execution.GetProperty("projectionVersion").GetInt32());
                 Assert.Equal(new string('a', 64), execution.GetProperty("recipeIdentity").GetString());

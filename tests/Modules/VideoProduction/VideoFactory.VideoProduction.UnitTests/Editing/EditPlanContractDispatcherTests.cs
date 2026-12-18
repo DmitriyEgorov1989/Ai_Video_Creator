@@ -47,6 +47,7 @@ public sealed class EditPlanContractDispatcherTests
     {
         JsonObject plan = CreateV5Node();
         plan["schemaVersion"] = 6;
+        plan["presentation"]!["fontPreset"] = "Inter";
         plan["styleExecution"] = new JsonObject
         {
             ["projectionVersion"] = 1,
@@ -77,6 +78,7 @@ public sealed class EditPlanContractDispatcherTests
     {
         JsonObject plan = CreateV5Node();
         plan["schemaVersion"] = 6;
+        plan["presentation"]!["fontPreset"] = "Inter";
         plan["styleExecution"] = new JsonObject
         {
             ["projectionVersion"] = 1,
@@ -107,10 +109,12 @@ public sealed class EditPlanContractDispatcherTests
     [InlineData("transition-too-long", "style_execution.transitions_invalid")]
     [InlineData("caption-band", "style_execution.caption_tokens_invalid")]
     [InlineData("caption-output-path", "style_execution.property_forbidden")]
+    [InlineData("unknown-font", "style_profile.font_preset_invalid")]
     public void RejectsInvalidV6StyleExecution(string mutation, string expectedCode)
     {
         JsonObject plan = CreateV5Node();
         plan["schemaVersion"] = 6;
+        plan["presentation"]!["fontPreset"] = "Inter";
         JsonObject firstShot = new() { ["output"] = new JsonObject { ["startFrame"] = 0, ["endFrame"] = 20 }, ["motionPreset"] = "static", ["motionKeyframes"] = new JsonArray(new JsonObject { ["outputFrame"] = 0, ["scale"] = 1, ["panX"] = 0, ["panY"] = 0, ["easing"] = "linear" }) };
         JsonObject secondShot = new() { ["output"] = new JsonObject { ["startFrame"] = 20, ["endFrame"] = 60 }, ["motionPreset"] = "subtle-pan", ["motionKeyframes"] = new JsonArray(new JsonObject { ["outputFrame"] = 20, ["scale"] = 1.04, ["panX"] = 0, ["panY"] = 0, ["easing"] = "ease-in-out" }) };
         plan["styleExecution"] = new JsonObject
@@ -130,6 +134,7 @@ public sealed class EditPlanContractDispatcherTests
         if (mutation == "exact-motion") firstShot["scaleTo"] = 1.1;
         if (mutation == "code") firstShot["tsx"] = "<Component />";
         if (mutation == "boundary-mismatch") plan["styleExecution"]!["hardCutFrames"] = new JsonArray(30);
+        if (mutation == "unknown-font") plan["presentation"]!["fontPreset"] = "LocalFont.ttf";
         if (mutation == "transition-too-long")
         {
             plan["styleExecution"]!["transitions"]![0]!["kind"] = "fade";
