@@ -24,12 +24,17 @@
     { "id": "audio-director", "version": "1.0.0", "status": "applied", "reasons": [] }
   ],
   "styleProfile": { "id": "11111111111111111111111111111111", "revisionId": "22222222222222222222222222222222", "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "provenance": [{ "analyzerId": "local-style-reference", "analyzerVersion": "1.0.0", "referenceSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }] },
-  "presentation": { "palette": "Warm", "captions": { "layout": "LowerThird", "preset": "emphasis" }, "transition": { "kind": "Dissolve", "durationFrames": 6 }, "zoom": { "amount": 0.1 } },
+  "presentation": { "palette": "Warm", "captions": { "layout": "LowerThird", "preset": "emphasis" }, "transition": { "kind": "Cut", "durationFrames": 0 }, "zoom": { "amount": 0.1 } },
   "styleExecution": {
+    "projectionVersion": 1,
+    "recipeIdentity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "hardCutFrames": [20, 20, 60],
     "shots": [
-      { "output": { "startFrame": 0, "endFrame": 20 }, "motionPreset": "static" },
-      { "output": { "startFrame": 21, "endFrame": 60 }, "motionPreset": "subtle-zoom" }
-    ]
+      { "output": { "startFrame": 0, "endFrame": 20 }, "motionPreset": "static", "motionKeyframes": [{ "outputFrame": 0, "scale": 1, "panX": 0, "panY": 0, "easing": "linear" }] },
+      { "output": { "startFrame": 21, "endFrame": 60 }, "motionPreset": "subtle-zoom", "motionKeyframes": [{ "outputFrame": 21, "scale": 1, "panX": 0, "panY": 0, "easing": "ease-in-out" }] }
+    ],
+    "transitions": [{ "boundaryFrame": 20, "kind": "cut", "durationFrames": 0, "direction": "none" }],
+    "captionTokens": [],
+    "fallbackReasons": []
   }
 }

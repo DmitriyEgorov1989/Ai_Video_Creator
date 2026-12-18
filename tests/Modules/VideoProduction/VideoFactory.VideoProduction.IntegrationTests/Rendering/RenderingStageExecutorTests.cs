@@ -24,16 +24,18 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Rendering;
 public sealed class RenderingStageExecutorTests
 {
     [Theory]
-    [InlineData(false, false, false, false)]
-    [InlineData(true, false, false, false)]
-    [InlineData(false, true, false, false)]
-    [InlineData(false, false, true, false)]
-    [InlineData(false, false, true, true)]
+    [InlineData(false, false, false, false, false)]
+    [InlineData(true, false, false, false, false)]
+    [InlineData(false, true, false, false, false)]
+    [InlineData(false, false, true, false, false)]
+    [InlineData(false, false, true, true, false)]
+    [InlineData(false, false, true, true, true)]
     public async Task SendsPersistedReelsPresentationWithVerifiedSourceSpecificAssetsToRenderHost(
         bool multiSource,
         bool corruptMaster,
         bool fullAudit,
-        bool styleProfile)
+        bool styleProfile,
+        bool styleExecution)
     {
         string root = Path.Combine(Path.GetTempPath(), $"render-mapping-{Guid.NewGuid():N}");
         Directory.CreateDirectory(root);
@@ -139,6 +141,29 @@ public sealed class RenderingStageExecutorTests
                         TransitionKind.Dissolve,
                         6,
                         0.1m)
+                    : null,
+                styleExecution
+                    ? new StyleExecutionProjection(
+                        1,
+                        new string('a', 64),
+                        [30],
+                        [
+                            new StyleExecutionShot(
+                                new OutputRange(0, 30),
+                                StyleMotionPreset.SubtlePan,
+                                [
+                                    new StyleMotionKeyframe(0, 1.04m, -0.04m, 0m, StyleMotionEasing.EaseInOut),
+                                    new StyleMotionKeyframe(29, 1.04m, 0.04m, 0m, StyleMotionEasing.EaseInOut)
+                                ]),
+                            new StyleExecutionShot(
+                                new OutputRange(30, 60),
+                                StyleMotionPreset.Static,
+                                [new StyleMotionKeyframe(30, 1m, 0m, 0m, StyleMotionEasing.Linear)])
+                        ],
+                        [new StyleExecutionTransition(30, TransitionKind.Cut, 0, StyleTransitionDirection.None)],
+                        [new EditingDecisionReason(
+                            "style.caption_measurement_unavailable",
+                            "Reference caption measurement is unavailable: WindowsOcrUnavailable.")])
                     : null);
             EditPlanAudit? audit = fullAudit
                 ? new EditPlanAudit(1,
@@ -208,7 +233,7 @@ public sealed class RenderingStageExecutorTests
             using JsonDocument request = JsonDocument.Parse(Assert.IsType<string>(host.RequestJson));
             JsonElement serializedPlan = request.RootElement.GetProperty("plan");
             Assert.Equal(multiSource || fullAudit ? 2 : 1, request.RootElement.GetProperty("schemaVersion").GetInt32());
-            Assert.Equal(styleProfile ? 5 : fullAudit ? 4 : multiSource ? 3 : 2, serializedPlan.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(styleExecution ? 6 : styleProfile ? 5 : fullAudit ? 4 : multiSource ? 3 : 2, serializedPlan.GetProperty("schemaVersion").GetInt32());
             if (fullAudit)
             {
                 JsonElement skills = serializedPlan.GetProperty("skills");
@@ -231,6 +256,16 @@ public sealed class RenderingStageExecutorTests
                 Assert.Equal("Dissolve", stylePresentation.GetProperty("transition").GetProperty("kind").GetString());
                 Assert.Equal(6, stylePresentation.GetProperty("transition").GetProperty("durationFrames").GetInt32());
                 Assert.Equal(0.1m, stylePresentation.GetProperty("zoom").GetProperty("amount").GetDecimal());
+            }
+            if (styleExecution)
+            {
+                JsonElement execution = serializedPlan.GetProperty("styleExecution");
+                Assert.Equal(1, execution.GetProperty("projectionVersion").GetInt32());
+                Assert.Equal(new string('a', 64), execution.GetProperty("recipeIdentity").GetString());
+                Assert.Equal(30, execution.GetProperty("transitions")[0].GetProperty("boundaryFrame").GetInt32());
+                Assert.Equal("cut", execution.GetProperty("transitions")[0].GetProperty("kind").GetString());
+                Assert.Equal(1.04m, execution.GetProperty("shots")[0].GetProperty("motionKeyframes")[0].GetProperty("scale").GetDecimal());
+                Assert.Equal("style.caption_measurement_unavailable", execution.GetProperty("fallbackReasons")[0].GetProperty("code").GetString());
             }
             Assert.Equal("instagram-reels", serializedPlan.GetProperty("profile").GetString());
             Assert.Equal("dynamic-viral", serializedPlan.GetProperty("style").GetProperty("resolved").GetString());

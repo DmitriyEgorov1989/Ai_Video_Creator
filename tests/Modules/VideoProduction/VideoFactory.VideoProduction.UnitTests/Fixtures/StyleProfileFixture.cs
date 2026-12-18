@@ -1,4 +1,6 @@
+using System.Collections.Immutable;
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
+using VideoFactory.VideoProduction.Domain.Timeline;
 
 namespace VideoFactory.VideoProduction.UnitTests.Fixtures;
 
@@ -82,4 +84,38 @@ internal static class StyleProfileFixture
         new AudioStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown()),
         [new StyleProfileProvenance("test", "1.0.0", new string('a', 64))],
         CreateRecipe([0m, 0.5m, 1m]));
+
+    internal static StyleProfile CreateV3(
+        ImmutableArray<ReferenceStyleShot>? shots = null) => new(
+        StyleProfileId.New(),
+        StyleProfileRevisionId.New(),
+        new PacingStyleProfile(
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown(),
+            StyleMetric.Unknown()),
+        new SpeechStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown(), StyleMetric.Unknown()),
+        new VisualStyleProfile(
+            new StyleCategory<MotionLevel>(MotionLevel.Unknown, 0m),
+            new StyleCategory<ExposureStyle>(ExposureStyle.Unknown, 0m),
+            new StyleCategory<PaletteStyle>(PaletteStyle.Neutral, 1m),
+            new StyleCategory<VisualHookKind>(VisualHookKind.Unknown, 0m)),
+        new CaptionStyleProfile(new StyleCategory<CaptionLayout>(CaptionLayout.Unknown, 0m)),
+        new TransitionStyleProfile(new StyleCategory<TransitionKind>(TransitionKind.Cut, 1m)),
+        new AudioStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown()),
+        [new StyleProfileProvenance("mimic", "0.4.0", new string('a', 64))],
+        new ReferenceStyleAnalysis(
+            new ReferenceMediaMetadata(6_000, 1080, 1920, new FrameRate(30, 1)),
+            shots ??
+            [
+                new ReferenceStyleShot(0m, 0.25m, ReferenceMotionCategory.Pan),
+                new ReferenceStyleShot(0.25m, 1m, ReferenceMotionCategory.Zoom)
+            ],
+            StyleMetric.Known(120m, 1m),
+            new ReferenceCaptionAvailability(
+                ReferenceCaptionAvailabilityStatus.Unavailable,
+                ReferenceCaptionUnavailableReason.WindowsOcrUnavailable)));
 }

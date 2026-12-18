@@ -131,12 +131,39 @@ export type EditPlanV5 = Omit<EditPlanV4, "schemaVersion"> & {
 };
 
 export type MotionPresetV6 = "static" | "subtle-pan" | "subtle-zoom" | "subtle-zoom-pan";
+export type MotionEasingV6 = "linear" | "ease-in-out";
 
 export type EditPlanV6 = Omit<EditPlanV5, "schemaVersion"> & {
   schemaVersion: 6;
   styleExecution: {
+    projectionVersion: 1;
+    recipeIdentity: string;
     hardCutFrames: number[];
-    shots: Array<{output: OutputRange; motionPreset: MotionPresetV6}>;
+    shots: Array<{
+      output: OutputRange;
+      motionPreset: MotionPresetV6;
+      motionKeyframes: Array<{
+        outputFrame: number;
+        scale: number;
+        panX: number;
+        panY: number;
+        easing: MotionEasingV6;
+      }>;
+    }>;
+    transitions: Array<{
+      boundaryFrame: number;
+      kind: "cut" | "dissolve" | "fade" | "wipe";
+      durationFrames: number;
+      direction: "none" | "left" | "right" | "up" | "down";
+    }>;
+    captionTokens: Array<{
+      output: OutputRange;
+      bbox: {x: number; y: number; width: number; height: number};
+      relativeSize: number;
+      band: "upper" | "middle" | "lower";
+      casing: "as-spoken" | "upper" | "lower" | "title";
+    }>;
+    fallbackReasons: Array<{code: string; message: string}>;
   };
 };
 

@@ -419,7 +419,11 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
         OutputEncodingProfile encodingProfile)
     {
         EditPlan plan = revision.Plan;
-        object serializedPlan = revision.Presentation?.StyleProfile is not null && revision.Audit is not null
+        object serializedPlan = revision.Presentation?.StyleExecution is not null
+            && revision.Presentation.StyleProfile is not null
+            && revision.Audit is not null
+            ? BuildV6Plan(plan, revision.Presentation, revision.Audit, renderSources)
+            : revision.Presentation?.StyleProfile is not null && revision.Audit is not null
             ? BuildV5Plan(plan, revision.Presentation, revision.Audit, renderSources)
             : revision.Presentation is not null && revision.Audit is not null
             ? BuildV4Plan(plan, revision.Presentation, revision.Audit, renderSources)
@@ -571,6 +575,62 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
                 durationFrames = profile.TransitionDurationFrames
             },
             zoom = new { amount = profile.ZoomAmount }
+        }, JsonOptions);
+        return document;
+    }
+
+    private static JsonNode BuildV6Plan(
+        EditPlan plan,
+        ReelsPresentationPlan presentation,
+        EditPlanAudit audit,
+        IReadOnlyDictionary<ArtifactId, RenderSource> renderSources)
+    {
+        StyleExecutionProjection execution = presentation.StyleExecution
+            ?? throw new InvalidOperationException("Edit Plan V6 requires a style execution projection.");
+        JsonObject document = BuildV5Plan(plan, presentation, audit, renderSources).AsObject();
+        document["schemaVersion"] = 6;
+        document["styleExecution"] = JsonSerializer.SerializeToNode(new
+        {
+            projectionVersion = execution.ProjectionVersion,
+            recipeIdentity = execution.RecipeIdentity,
+            hardCutFrames = execution.HardCutFrames,
+            shots = execution.Shots.Select(shot => new
+            {
+                output = new
+                {
+                    startFrame = shot.Output.StartFrame,
+                    endFrame = shot.Output.EndFrame
+                },
+                motionPreset = shot.MotionPreset switch
+                {
+                    StyleMotionPreset.Static => "static",
+                    StyleMotionPreset.SubtlePan => "subtle-pan",
+                    StyleMotionPreset.SubtleZoom => "subtle-zoom",
+                    StyleMotionPreset.SubtleZoomPan => "subtle-zoom-pan",
+                    _ => throw new ArgumentOutOfRangeException(nameof(shot.MotionPreset))
+                },
+                motionKeyframes = shot.MotionKeyframes.Select(keyframe => new
+                {
+                    keyframe.OutputFrame,
+                    keyframe.Scale,
+                    keyframe.PanX,
+                    keyframe.PanY,
+                    easing = keyframe.Easing == StyleMotionEasing.Linear ? "linear" : "ease-in-out"
+                })
+            }),
+            transitions = execution.Transitions.Select(transition => new
+            {
+                transition.BoundaryFrame,
+                kind = transition.Kind.ToString().ToLowerInvariant(),
+                transition.DurationFrames,
+                direction = transition.Direction.ToString().ToLowerInvariant()
+            }),
+            captionTokens = Array.Empty<object>(),
+            fallbackReasons = execution.FallbackReasons.Select(reason => new
+            {
+                reason.Code,
+                reason.Message
+            })
         }, JsonOptions);
         return document;
     }

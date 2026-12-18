@@ -154,7 +154,7 @@ test("accepts Edit Plan V6 and rejects invalid frame-only style execution", asyn
   (request.assets as unknown[]).pop();
 
   assert.deepEqual(validateRenderRequest(request), []);
-  assert.ok(validateRenderExecution(request as unknown as RenderRequest).some((item) => item.code === "plan_execution_unsupported"));
+  assert.deepEqual(validateRenderExecution(request as unknown as RenderRequest), []);
 
   plan.styleExecution.hardCutFrames = [20, 30];
   assert.ok(validateRenderRequest(request).some((item) => item.code === "style_execution_boundaries_mismatch"));
@@ -168,6 +168,24 @@ test("accepts Edit Plan V6 and rejects invalid frame-only style execution", asyn
 
   plan.styleExecution.shots[1].output.startFrame = 20;
   plan.styleExecution.shots[0].scaleTo = 1.1;
+  assert.ok(validateRenderRequest(request).some((item) => item.code === "property_unknown"));
+
+  delete plan.styleExecution.shots[0].scaleTo;
+  plan.styleExecution.transitions[0] = {boundaryFrame: 20, kind: "fade", durationFrames: 30, direction: "none"};
+  assert.ok(validateRenderRequest(request).some((item) => item.code === "style_execution_transitions_invalid"));
+
+  plan.styleExecution.transitions[0] = {boundaryFrame: 20, kind: "cut", durationFrames: 0, direction: "none"};
+  plan.styleExecution.captionTokens = [{
+    output: {startFrame: 0, endFrame: 20},
+    bbox: {x: 0.1, y: 0.1, width: 0.8, height: 0.1},
+    relativeSize: 0.08,
+    band: "lower",
+    casing: "as-spoken",
+  }];
+  assert.ok(validateRenderRequest(request).some((item) => item.code === "style_execution_caption_tokens_invalid"));
+
+  plan.styleExecution.captionTokens[0].band = "upper";
+  plan.styleExecution.captionTokens[0].output.path = "caption.json";
   assert.ok(validateRenderRequest(request).some((item) => item.code === "property_unknown"));
 });
 

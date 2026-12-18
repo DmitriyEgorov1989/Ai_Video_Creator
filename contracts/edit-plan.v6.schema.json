@@ -37,17 +37,90 @@
     "shot": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["output", "motionPreset"],
+      "required": ["output", "motionPreset", "motionKeyframes"],
       "properties": {
         "output": { "$ref": "#/$defs/range" },
-        "motionPreset": { "enum": ["static", "subtle-pan", "subtle-zoom", "subtle-zoom-pan"] }
+        "motionPreset": { "enum": ["static", "subtle-pan", "subtle-zoom", "subtle-zoom-pan"] },
+        "motionKeyframes": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/$defs/motionKeyframe" }
+        }
+      }
+    },
+    "motionKeyframe": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["outputFrame", "scale", "panX", "panY", "easing"],
+      "properties": {
+        "outputFrame": { "type": "integer", "minimum": 0 },
+        "scale": { "type": "number", "minimum": 1, "maximum": 1.25 },
+        "panX": { "type": "number", "minimum": -1, "maximum": 1 },
+        "panY": { "type": "number", "minimum": -1, "maximum": 1 },
+        "easing": { "enum": ["linear", "ease-in-out"] }
+      }
+    },
+    "transition": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["boundaryFrame", "kind", "durationFrames", "direction"],
+      "properties": {
+        "boundaryFrame": { "type": "integer", "minimum": 1 },
+        "kind": { "enum": ["cut", "dissolve", "fade", "wipe"] },
+        "durationFrames": { "type": "integer", "minimum": 0 },
+        "direction": { "enum": ["none", "left", "right", "up", "down"] }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "kind": { "const": "cut" } } },
+          "then": { "properties": { "durationFrames": { "type": "integer", "const": 0 }, "direction": { "const": "none" } } },
+          "else": { "properties": { "durationFrames": { "type": "integer", "minimum": 1 } } }
+        },
+        {
+          "if": { "properties": { "kind": { "const": "wipe" } } },
+          "then": { "properties": { "direction": { "enum": ["left", "right", "up", "down"] } } },
+          "else": { "properties": { "direction": { "const": "none" } } }
+        }
+      ]
+    },
+    "captionToken": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["output", "bbox", "relativeSize", "band", "casing"],
+      "properties": {
+        "output": { "$ref": "#/$defs/range" },
+        "bbox": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["x", "y", "width", "height"],
+          "properties": {
+            "x": { "type": "number", "minimum": 0, "maximum": 1 },
+            "y": { "type": "number", "minimum": 0, "maximum": 1 },
+            "width": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+            "height": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 }
+          }
+        },
+        "relativeSize": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+        "band": { "enum": ["upper", "middle", "lower"] },
+        "casing": { "enum": ["as-spoken", "upper", "lower", "title"] }
+      }
+    },
+    "reason": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["code", "message"],
+      "properties": {
+        "code": { "type": "string", "minLength": 1 },
+        "message": { "type": "string", "minLength": 1 }
       }
     },
     "styleExecution": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["hardCutFrames", "shots"],
+      "required": ["projectionVersion", "recipeIdentity", "hardCutFrames", "shots", "transitions", "captionTokens", "fallbackReasons"],
       "properties": {
+        "projectionVersion": { "const": 1 },
+        "recipeIdentity": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
         "hardCutFrames": {
           "type": "array",
           "uniqueItems": true,
@@ -57,7 +130,10 @@
           "type": "array",
           "minItems": 1,
           "items": { "$ref": "#/$defs/shot" }
-        }
+        },
+        "transitions": { "type": "array", "items": { "$ref": "#/$defs/transition" } },
+        "captionTokens": { "type": "array", "items": { "$ref": "#/$defs/captionToken" } },
+        "fallbackReasons": { "type": "array", "items": { "$ref": "#/$defs/reason" } }
       }
     }
   }

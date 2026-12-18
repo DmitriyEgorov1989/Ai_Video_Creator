@@ -77,6 +77,50 @@ public sealed class SqliteEditPlanRevisionStoreTests
     }
 
     [Fact]
+    public async Task V6StyleExecutionSurvivesSqliteRoundTripWithoutMigration()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        CreateJobResult.Succeeded job = await CreateJobAsync(database);
+        EditPlan plan = CreatePlan(job);
+        ReelsStyleConfiguration style = new ReelsProfileCatalog().Resolve(
+            ReelsStyle.ExpertClean,
+            new AnalysisResult(
+                1,
+                plan.AnalysisRevisionId,
+                plan.Video.Clips[0].Mapping.OriginalAssetId,
+                plan.Video.Clips[0].Mapping.MasterAssetId,
+                [], [], [], []));
+        StyleExecutionProjection execution = new(
+            1,
+            new string('a', 64),
+            [],
+            [new StyleExecutionShot(
+                new OutputRange(0, plan.Output.DurationFrames),
+                StyleMotionPreset.Static,
+                [new StyleMotionKeyframe(0, 1m, 0m, 0m, StyleMotionEasing.Linear)])],
+            [],
+            [new EditingDecisionReason(
+                "style.caption_measurement_unavailable",
+                "Reference caption measurement is unavailable.")]);
+        ReelsPresentationPlan presentation = new(style, null, null, null, null, null, execution);
+        SqliteEditPlanRevisionStore store = new(database.ConnectionString);
+
+        await store.SaveAsync(plan, "v6-hash", 0m, presentation, CancellationToken.None);
+        EditPlanRevision? restored = await new SqliteEditPlanRevisionStore(database.ConnectionString)
+            .GetAsync(plan.RevisionId, CancellationToken.None);
+
+        StyleExecutionProjection restoredExecution = Assert.IsType<StyleExecutionProjection>(
+            restored?.Presentation?.StyleExecution);
+        Assert.Equal(execution.ProjectionVersion, restoredExecution.ProjectionVersion);
+        Assert.Equal(execution.RecipeIdentity, restoredExecution.RecipeIdentity);
+        Assert.Equal<int>(execution.HardCutFrames, restoredExecution.HardCutFrames);
+        Assert.Equal(execution.Shots.Select(shot => (shot.Output, shot.MotionPreset)),
+            restoredExecution.Shots.Select(shot => (shot.Output, shot.MotionPreset)));
+        Assert.Equal(execution.FallbackReasons.Select(reason => (reason.Code, reason.Message)),
+            restoredExecution.FallbackReasons.Select(reason => (reason.Code, reason.Message)));
+    }
+
+    [Fact]
     public async Task SamePlanHashIsRestoredWithoutCreatingSecondRevision()
     {
         await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();

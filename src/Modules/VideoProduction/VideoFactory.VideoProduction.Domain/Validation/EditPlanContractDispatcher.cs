@@ -380,7 +380,20 @@ public static class EditPlanContractDispatcher
             return new(6, EditPlanContractStatus.Invalid, issues);
         }
 
-        ValidateClosedProperties(execution, "styleExecution", new[] { "hardCutFrames", "shots" }, issues);
+        ValidateClosedProperties(execution, "styleExecution", new[]
+        {
+            "projectionVersion", "recipeIdentity", "hardCutFrames", "shots", "transitions",
+            "captionTokens", "fallbackReasons"
+        }, issues);
+        if (!execution.TryGetProperty("projectionVersion", out JsonElement projectionVersion)
+            || projectionVersion.ValueKind != JsonValueKind.Number
+            || !projectionVersion.TryGetInt32(out int projectionVersionNumber)
+            || projectionVersionNumber != 1)
+            issues.Add(new ValidationIssue("style_execution.projection_version_invalid", "styleExecution.projectionVersion", "Projection version 1 is required."));
+        if (!execution.TryGetProperty("recipeIdentity", out JsonElement recipeIdentity)
+            || recipeIdentity.ValueKind != JsonValueKind.String
+            || !IsLowerHex(recipeIdentity.GetString(), 64))
+            issues.Add(new ValidationIssue("style_execution.recipe_identity_invalid", "styleExecution.recipeIdentity", "Recipe identity must be a lowercase SHA-256."));
         List<int> hardCutFrames = [];
         if (!execution.TryGetProperty("hardCutFrames", out JsonElement hardCuts)
             || hardCuts.ValueKind != JsonValueKind.Array)
@@ -421,7 +434,7 @@ public static class EditPlanContractDispatcher
                     issues.Add(new ValidationIssue("style_execution.shots_invalid", "styleExecution.shots", "Each style shot must be an object."));
                     continue;
                 }
-                ValidateClosedProperties(shot, "styleExecution.shots", new[] { "output", "motionPreset" }, issues);
+                ValidateClosedProperties(shot, "styleExecution.shots", new[] { "output", "motionPreset", "motionKeyframes" }, issues);
                 if (!shot.TryGetProperty("output", out JsonElement range))
                 {
                     issues.Add(new ValidationIssue("style_execution.shots_invalid", "styleExecution.shots.output", "A shot output range is required."));
@@ -438,6 +451,7 @@ public static class EditPlanContractDispatcher
                     shotBoundaries.Add(end);
                 if (!HasKnownString(shot, "motionPreset", "static", "subtle-pan", "subtle-zoom", "subtle-zoom-pan"))
                     issues.Add(new ValidationIssue("style_execution.motion_preset_invalid", "styleExecution.shots.motionPreset", "Unknown motion preset."));
+                ValidateMotionKeyframes(shot, start, end, issues);
             }
             if (expectedStart != duration)
                 issues.Add(new ValidationIssue("style_execution.duration_mismatch", "styleExecution.shots", "Style shots must cover the output duration."));
@@ -445,8 +459,191 @@ public static class EditPlanContractDispatcher
                 issues.Add(new ValidationIssue("style_execution.boundaries_mismatch", "styleExecution", "Hard cuts must match the interior style shot boundaries."));
         }
 
+        ValidateStyleTransitions(execution, hardCutFrames, duration, issues);
+        if (!execution.TryGetProperty("captionTokens", out JsonElement captionTokens)
+            || captionTokens.ValueKind != JsonValueKind.Array)
+            issues.Add(new ValidationIssue("style_execution.caption_tokens_invalid", "styleExecution.captionTokens", "Caption tokens must be an array."));
+        else
+            ValidateCaptionTokens(captionTokens, duration, issues);
+        if (!execution.TryGetProperty("fallbackReasons", out JsonElement fallbackReasons)
+            || fallbackReasons.ValueKind != JsonValueKind.Array)
+        {
+            issues.Add(new ValidationIssue("style_execution.fallback_reasons_invalid", "styleExecution.fallbackReasons", "Fallback reasons must be an array."));
+        }
+        else
+        {
+            foreach (JsonElement reason in fallbackReasons.EnumerateArray())
+            {
+                if (reason.ValueKind != JsonValueKind.Object)
+                {
+                    issues.Add(new ValidationIssue("style_execution.fallback_reasons_invalid", "styleExecution.fallbackReasons", "Each fallback reason must be an object."));
+                    continue;
+                }
+                ValidateClosedProperties(reason, "styleExecution.fallbackReasons", new[] { "code", "message" }, issues);
+                RequiredString(reason, "code", "styleExecution.fallbackReasons.code", issues);
+                RequiredString(reason, "message", "styleExecution.fallbackReasons.message", issues);
+            }
+        }
+
         return new(6, issues.Count == 0 ? EditPlanContractStatus.Accepted : EditPlanContractStatus.Invalid, issues);
     }
+
+    private static void ValidateMotionKeyframes(
+        JsonElement shot,
+        int shotStart,
+        int shotEnd,
+        List<ValidationIssue> issues)
+    {
+        if (!shot.TryGetProperty("motionKeyframes", out JsonElement keyframes)
+            || keyframes.ValueKind != JsonValueKind.Array
+            || keyframes.GetArrayLength() == 0)
+        {
+            issues.Add(new ValidationIssue("style_execution.motion_keyframes_invalid", "styleExecution.shots.motionKeyframes", "At least one motion keyframe is required."));
+            return;
+        }
+
+        int previousFrame = shotStart - 1;
+        foreach (JsonElement keyframe in keyframes.EnumerateArray())
+        {
+            if (keyframe.ValueKind != JsonValueKind.Object)
+            {
+                issues.Add(new ValidationIssue("style_execution.motion_keyframes_invalid", "styleExecution.shots.motionKeyframes", "Each motion keyframe must be an object."));
+                continue;
+            }
+            ValidateClosedProperties(keyframe, "styleExecution.shots.motionKeyframes", new[] { "outputFrame", "scale", "panX", "panY", "easing" }, issues);
+            int frame = PositiveOrZeroInt(keyframe, "outputFrame", "styleExecution.shots.motionKeyframes.outputFrame", issues);
+            if (frame < shotStart || frame >= shotEnd || frame <= previousFrame)
+                issues.Add(new ValidationIssue("style_execution.motion_keyframes_invalid", "styleExecution.shots.motionKeyframes.outputFrame", "Motion keyframes must be ordered inside their shot."));
+            previousFrame = frame;
+            if (!TryDecimalInRange(keyframe, "scale", 1m, 1.25m)
+                || !TryDecimalInRange(keyframe, "panX", -1m, 1m)
+                || !TryDecimalInRange(keyframe, "panY", -1m, 1m)
+                || !HasKnownString(keyframe, "easing", "linear", "ease-in-out"))
+                issues.Add(new ValidationIssue("style_execution.motion_keyframes_invalid", "styleExecution.shots.motionKeyframes", "Motion keyframe values are outside the closed preset bounds."));
+        }
+    }
+
+    private static void ValidateStyleTransitions(
+        JsonElement execution,
+        IReadOnlyList<int> hardCutFrames,
+        int duration,
+        List<ValidationIssue> issues)
+    {
+        if (!execution.TryGetProperty("transitions", out JsonElement transitions)
+            || transitions.ValueKind != JsonValueKind.Array)
+        {
+            issues.Add(new ValidationIssue("style_execution.transitions_invalid", "styleExecution.transitions", "Transitions must be an array."));
+            return;
+        }
+        if (transitions.GetArrayLength() != hardCutFrames.Count)
+            issues.Add(new ValidationIssue("style_execution.transitions_invalid", "styleExecution.transitions", "Exactly one transition is required per interior boundary."));
+        int index = 0;
+        foreach (JsonElement transition in transitions.EnumerateArray())
+        {
+            if (transition.ValueKind != JsonValueKind.Object)
+            {
+                issues.Add(new ValidationIssue("style_execution.transitions_invalid", "styleExecution.transitions", "Each transition must be an object."));
+                continue;
+            }
+            ValidateClosedProperties(transition, "styleExecution.transitions", new[] { "boundaryFrame", "kind", "durationFrames", "direction" }, issues);
+            int boundary = PositiveInt(transition, "boundaryFrame", "styleExecution.transitions.boundaryFrame", issues);
+            if (boundary >= duration || index >= hardCutFrames.Count || boundary != hardCutFrames[index])
+                issues.Add(new ValidationIssue("style_execution.transitions_invalid", "styleExecution.transitions.boundaryFrame", "Transition boundary must match its hard cut."));
+            string? kind = transition.TryGetProperty("kind", out JsonElement kindValue) && kindValue.ValueKind == JsonValueKind.String
+                ? kindValue.GetString()
+                : null;
+            int transitionDuration = PositiveOrZeroInt(transition, "durationFrames", "styleExecution.transitions.durationFrames", issues);
+            int previousBoundary = index == 0
+                ? 0
+                : index - 1 < hardCutFrames.Count ? hardCutFrames[index - 1] : duration;
+            int nextBoundary = index + 1 < hardCutFrames.Count ? hardCutFrames[index + 1] : duration;
+            int maximumDuration = Math.Max(0, Math.Min(boundary - previousBoundary, nextBoundary - boundary));
+            if (kind is not ("cut" or "dissolve" or "fade" or "wipe")
+                || kind == "cut" && transitionDuration != 0
+                || kind != "cut" && transitionDuration == 0
+                || transitionDuration > maximumDuration
+                || !HasKnownString(transition, "direction", "none", "left", "right", "up", "down")
+                || kind == "wipe" && HasKnownString(transition, "direction", "none")
+                || kind != "wipe" && !HasKnownString(transition, "direction", "none"))
+                issues.Add(new ValidationIssue("style_execution.transitions_invalid", "styleExecution.transitions", "Transition must use a supported kind, duration and direction."));
+            index++;
+        }
+    }
+
+    private static void ValidateCaptionTokens(
+        JsonElement captionTokens,
+        int duration,
+        List<ValidationIssue> issues)
+    {
+        foreach (JsonElement token in captionTokens.EnumerateArray())
+        {
+            if (token.ValueKind != JsonValueKind.Object)
+            {
+                issues.Add(new ValidationIssue("style_execution.caption_tokens_invalid", "styleExecution.captionTokens", "Each caption token must be an object."));
+                continue;
+            }
+            ValidateClosedProperties(token, "styleExecution.captionTokens", new[] { "output", "bbox", "relativeSize", "band", "casing" }, issues);
+            if (!token.TryGetProperty("output", out JsonElement output))
+            {
+                issues.Add(new ValidationIssue("style_execution.caption_tokens_invalid", "styleExecution.captionTokens.output", "Caption token output is required."));
+            }
+            else
+            {
+                ValidateClosedProperties(output, "styleExecution.captionTokens.output", new[] { "startFrame", "endFrame" }, issues);
+                int start = PositiveOrZeroInt(output, "startFrame", "styleExecution.captionTokens.output.startFrame", issues);
+                int end = PositiveInt(output, "endFrame", "styleExecution.captionTokens.output.endFrame", issues);
+                if (end <= start || end > duration)
+                    issues.Add(new ValidationIssue("style_execution.caption_tokens_invalid", "styleExecution.captionTokens.output", "Caption token output must be inside the plan duration."));
+            }
+            if (!token.TryGetProperty("bbox", out JsonElement bbox) || bbox.ValueKind != JsonValueKind.Object)
+            {
+                issues.Add(new ValidationIssue("style_execution.caption_tokens_invalid", "styleExecution.captionTokens.bbox", "Caption bbox is required."));
+            }
+            else
+            {
+                ValidateClosedProperties(bbox, "styleExecution.captionTokens.bbox", new[] { "x", "y", "width", "height" }, issues);
+                bool validBox = TryDecimalInRange(bbox, "x", 0m, 1m)
+                    && TryDecimalInRange(bbox, "y", 0m, 1m)
+                    && TryDecimalInRange(bbox, "width", 0m, 1m, exclusiveMinimum: true)
+                    && TryDecimalInRange(bbox, "height", 0m, 1m, exclusiveMinimum: true);
+                string? band = token.TryGetProperty("band", out JsonElement bandValue)
+                    && bandValue.ValueKind == JsonValueKind.String
+                    ? bandValue.GetString()
+                    : null;
+                if (validBox
+                    && bbox.GetProperty("y").TryGetDecimal(out decimal y)
+                    && bbox.GetProperty("height").TryGetDecimal(out decimal height)
+                    && !MatchesCaptionBand(y + height / 2m, band))
+                    validBox = false;
+                if (!validBox)
+                    issues.Add(new ValidationIssue("style_execution.caption_tokens_invalid", "styleExecution.captionTokens.bbox", "Caption bbox must contain normalized positive dimensions consistent with its band."));
+            }
+            if (!TryDecimalInRange(token, "relativeSize", 0m, 1m, exclusiveMinimum: true)
+                || !HasKnownString(token, "band", "upper", "middle", "lower")
+                || !HasKnownString(token, "casing", "as-spoken", "upper", "lower", "title"))
+                issues.Add(new ValidationIssue("style_execution.caption_tokens_invalid", "styleExecution.captionTokens", "Caption token measurements must use closed normalized values."));
+        }
+    }
+
+    private static bool MatchesCaptionBand(decimal centerY, string? band) => band switch
+    {
+        "upper" => centerY < 1m / 3m,
+        "middle" => centerY >= 1m / 3m && centerY < 2m / 3m,
+        "lower" => centerY >= 2m / 3m,
+        _ => false
+    };
+
+    private static bool TryDecimalInRange(
+        JsonElement value,
+        string property,
+        decimal minimum,
+        decimal maximum,
+        bool exclusiveMinimum = false) =>
+        value.TryGetProperty(property, out JsonElement item)
+        && item.ValueKind == JsonValueKind.Number
+        && item.TryGetDecimal(out decimal number)
+        && (exclusiveMinimum ? number > minimum : number >= minimum)
+        && number <= maximum;
 
     private static void ValidateClosedProperties(
         JsonElement value,

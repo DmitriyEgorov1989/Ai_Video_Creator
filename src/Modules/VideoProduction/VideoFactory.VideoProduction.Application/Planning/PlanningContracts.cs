@@ -405,13 +405,15 @@ public interface IPlanningAttemptStore
 /// <param name="Reframe">Решение Smart Reframe или <see langword="null"/>.</param>
 /// <param name="Audio">Решение Audio Director или <see langword="null"/>.</param>
 /// <param name="StyleProfile">Неизменяемая проекция закреплённого профиля или <see langword="null"/>, если профиль не был выбран.</param>
+/// <param name="StyleExecution">Детерминированная проекция Style Profile V3 или <see langword="null"/> для прежних путей.</param>
 public sealed record ReelsPresentationPlan(
     ReelsStyleConfiguration Style,
     CaptionDirectorDecision? Captions,
     VisualDirectorDecision? Visuals,
     SmartReframeDecision? Reframe,
     AudioDirectorDecision? Audio,
-    PinnedStyleProfileProjection? StyleProfile = null)
+    PinnedStyleProfileProjection? StyleProfile = null,
+    StyleExecutionProjection? StyleExecution = null)
 {
     /// <summary>Создаёт presentation из результатов единого skill engine.</summary>
     /// <param name="style">Разрешённые параметры style.</param>
@@ -432,6 +434,91 @@ public sealed record ReelsPresentationPlan(
                 .SingleOrDefault(decision => decision.Status == EditingDecisionStatus.Applied));
     }
 }
+
+/// <summary>Закрытый motion preset одного V6 shot.</summary>
+public enum StyleMotionPreset
+{
+    /// <summary>Статичный crop.</summary>
+    Static,
+    /// <summary>Ограниченное панорамирование.</summary>
+    SubtlePan,
+    /// <summary>Ограниченное масштабирование.</summary>
+    SubtleZoom,
+    /// <summary>Ограниченное панорамирование с масштабированием.</summary>
+    SubtleZoomPan
+}
+
+/// <summary>Закрытая функция интерполяции motion keyframe.</summary>
+public enum StyleMotionEasing
+{
+    /// <summary>Линейная интерполяция.</summary>
+    Linear,
+    /// <summary>Плавное ускорение и замедление.</summary>
+    EaseInOut
+}
+
+/// <summary>Один измеримый motion keyframe V6.</summary>
+/// <param name="OutputFrame">Кадр выходной шкалы времени.</param>
+/// <param name="Scale">Масштаб от <c>1</c> до <c>1.25</c>.</param>
+/// <param name="PanX">Горизонтальное смещение от <c>-1</c> до <c>1</c>.</param>
+/// <param name="PanY">Вертикальное смещение от <c>-1</c> до <c>1</c>.</param>
+/// <param name="Easing">Закрытая функция интерполяции.</param>
+public sealed record StyleMotionKeyframe(
+    int OutputFrame,
+    decimal Scale,
+    decimal PanX,
+    decimal PanY,
+    StyleMotionEasing Easing);
+
+/// <summary>Один квантованный shot проекции Style Profile V3.</summary>
+/// <param name="Output">Непустой интервал выходной шкалы времени.</param>
+/// <param name="MotionPreset">Закрытый motion preset.</param>
+/// <param name="MotionKeyframes">Непустая измеримая crop-траектория.</param>
+public sealed record StyleExecutionShot(
+    OutputRange Output,
+    StyleMotionPreset MotionPreset,
+    ImmutableArray<StyleMotionKeyframe> MotionKeyframes);
+
+/// <summary>Направление закрытого перехода V6.</summary>
+public enum StyleTransitionDirection
+{
+    /// <summary>Направление неприменимо.</summary>
+    None,
+    /// <summary>Движение влево.</summary>
+    Left,
+    /// <summary>Движение вправо.</summary>
+    Right,
+    /// <summary>Движение вверх.</summary>
+    Up,
+    /// <summary>Движение вниз.</summary>
+    Down
+}
+
+/// <summary>Переход на одной внутренней границе V6.</summary>
+/// <param name="BoundaryFrame">Кадр внутренней границы.</param>
+/// <param name="Kind">Закрытый вид перехода.</param>
+/// <param name="DurationFrames">Длительность перехода в кадрах; для Cut равна нулю.</param>
+/// <param name="Direction">Направление; отлично от None только для Wipe.</param>
+public sealed record StyleExecutionTransition(
+    int BoundaryFrame,
+    TransitionKind Kind,
+    int DurationFrames,
+    StyleTransitionDirection Direction);
+
+/// <summary>Детерминированный snapshot исполнения Style Profile V3 в Edit Plan V6.</summary>
+/// <param name="ProjectionVersion">Версия алгоритма проекции.</param>
+/// <param name="RecipeIdentity">SHA-256 закреплённого профиля, определяющий recipe identity.</param>
+/// <param name="HardCutFrames">Строго возрастающие внутренние границы shots.</param>
+/// <param name="Shots">Непустые shots, полностью покрывающие output timeline.</param>
+/// <param name="Transitions">Ровно один переход на каждую внутреннюю границу.</param>
+/// <param name="FallbackReasons">Явные причины безопасных fallback; пустой массив означает отсутствие fallback.</param>
+public sealed record StyleExecutionProjection(
+    int ProjectionVersion,
+    string RecipeIdentity,
+    ImmutableArray<int> HardCutFrames,
+    ImmutableArray<StyleExecutionShot> Shots,
+    ImmutableArray<StyleExecutionTransition> Transitions,
+    ImmutableArray<EditingDecisionReason> FallbackReasons);
 
 /// <summary>Неизменяемая проекция закреплённой ревизии Style Profile для Edit Plan V5.</summary>
 /// <param name="Id">Идентификатор профиля.</param>

@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using VideoFactory.VideoProduction.Domain.Analysis;
 using VideoFactory.VideoProduction.Domain.Editing;
 using VideoFactory.VideoProduction.Domain.Identifiers;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Templates;
 using VideoFactory.VideoProduction.Domain.Timeline;
 using VideoFactory.VideoProduction.Domain.Validation;
@@ -323,6 +324,13 @@ public sealed class EditPlanPlanner
             {
                 AnalysisResult effectiveAnalysis = ApplyEditingEvaluation(request.Analysis, editingEvaluation);
                 EditPlan plan = CreatePlan(request, response, effectiveAnalysis, editingEvaluation);
+                if (request.StyleProfile?.SchemaVersion == StyleProfile.CurrentSchemaVersion)
+                {
+                    presentation = presentation with
+                    {
+                        StyleExecution = StyleProfileV3Projection.Create(request.StyleProfile, plan)
+                    };
+                }
                 plan = plan with
                 {
                     RevisionId = EditPlanRevisionIdentity.CalculateRevisionId(plan, presentation, audit)
@@ -395,6 +403,10 @@ public sealed class EditPlanPlanner
                 await attemptStore.SaveAsync(
                     CompleteAttempt(attemptRecord, response.ActualCostUsd, "invalid", exception),
                     CancellationToken.None);
+                if (exception.ErrorCode == "planning.style_source_insufficient")
+                {
+                    return new PlanningResult.Rejected(exception.ErrorCode, exception.Message);
+                }
                 lastError = exception;
             }
             catch (Exception exception)

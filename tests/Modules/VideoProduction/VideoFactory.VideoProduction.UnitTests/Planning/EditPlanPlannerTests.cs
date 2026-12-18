@@ -639,6 +639,105 @@ public sealed class EditPlanPlannerTests
     }
 
     [Fact]
+    public async Task V3StyleProfileCreatesExactV6ExecutionSnapshot()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        StyleProfile profile = StyleProfileFixture.CreateV3();
+        fixture.Request = fixture.Request with { StyleProfile = profile };
+
+        PlanningResult.Created created = Assert.IsType<PlanningResult.Created>(
+            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        StyleExecutionProjection execution = Assert.IsType<StyleExecutionProjection>(
+            created.Revision.Presentation?.StyleExecution);
+        Assert.Equal(1, execution.ProjectionVersion);
+        Assert.Equal(profile.Fingerprint, execution.RecipeIdentity);
+        Assert.Equal<int>([45], execution.HardCutFrames);
+        Assert.Equal([(0, 45), (45, 180)],
+            execution.Shots.Select(shot => (shot.Output.StartFrame, shot.Output.EndFrame)));
+        Assert.Equal<StyleMotionPreset>([StyleMotionPreset.SubtlePan, StyleMotionPreset.SubtleZoom],
+            execution.Shots.Select(shot => shot.MotionPreset));
+        Assert.Contains(execution.FallbackReasons,
+            reason => reason.Code == "style.caption_measurement_unavailable");
+    }
+
+    [Fact]
+    public async Task V3ProjectionRejectsRhythmThatCannotFitOutputFrames()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        ImmutableArray<ReferenceStyleShot> shots =
+        [.. Enumerable.Range(0, 181).Select(index => new ReferenceStyleShot(
+            index / 181m,
+            (index + 1) / 181m,
+            ReferenceMotionCategory.Static))];
+        fixture.Request = fixture.Request with { StyleProfile = StyleProfileFixture.CreateV3(shots) };
+
+        PlanningResult.Rejected rejected = Assert.IsType<PlanningResult.Rejected>(
+            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        Assert.Equal("planning.style_source_insufficient", rejected.ErrorCode);
+        Assert.Equal(0, fixture.Store.SaveCount);
+        Assert.Equal(1, fixture.Provider.CreatePlanCount);
+    }
+
+    [Fact]
+    public async Task V3ProjectionUsesOneKeyframeForOneFrameMotionShot()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Request = fixture.Request with
+        {
+            StyleProfile = StyleProfileFixture.CreateV3(
+            [
+                new ReferenceStyleShot(0m, 1m / 180m, ReferenceMotionCategory.ZoomPan),
+                new ReferenceStyleShot(1m / 180m, 1m, ReferenceMotionCategory.Static)
+            ])
+        };
+
+        PlanningResult.Created created = Assert.IsType<PlanningResult.Created>(
+            await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        StyleExecutionShot first = Assert.IsType<StyleExecutionProjection>(
+            created.Revision.Presentation?.StyleExecution).Shots[0];
+        Assert.Equal(new OutputRange(0, 1), first.Output);
+        Assert.Single(first.MotionKeyframes);
+        Assert.Equal(0, first.MotionKeyframes[0].OutputFrame);
+    }
+
+    [Fact]
+    public void V3ProjectionAuditChangesRevisionIdentity()
+    {
+        EditPlan plan = ValidPlanFixture.Create().Plan;
+        ReelsStyleConfiguration style = new ReelsProfileCatalog().Resolve(
+            ReelsStyle.Auto,
+            ValidPlanFixture.Create().Analysis);
+        StyleExecutionProjection firstExecution = new(
+            1,
+            new string('a', 64),
+            [],
+            [new StyleExecutionShot(
+                new OutputRange(0, plan.Output.DurationFrames),
+                StyleMotionPreset.Static,
+                [new StyleMotionKeyframe(0, 1m, 0m, 0m, StyleMotionEasing.Linear)])],
+            [],
+            [new EditingDecisionReason("style.caption_measurement_unavailable", "First reason.")]);
+        ReelsPresentationPlan first = new(style, null, null, null, null, null, firstExecution);
+        ReelsPresentationPlan second = first with
+        {
+            StyleExecution = firstExecution with
+            {
+                FallbackReasons = [new EditingDecisionReason("style.caption_measurement_unavailable", "Changed reason.")]
+            }
+        };
+
+        Assert.NotEqual(
+            EditPlanRevisionIdentity.CalculateHash(plan, first, null),
+            EditPlanRevisionIdentity.CalculateHash(plan, second, null));
+        Assert.NotEqual(
+            EditPlanRevisionIdentity.CalculateRevisionId(plan, first, null),
+            EditPlanRevisionIdentity.CalculateRevisionId(plan, second, null));
+    }
+
+    [Fact]
     public async Task UntrustedStyleProfileCategoriesUseSafeCurrentFallbacks()
     {
         PlanningFixture fixture = PlanningFixture.Create();

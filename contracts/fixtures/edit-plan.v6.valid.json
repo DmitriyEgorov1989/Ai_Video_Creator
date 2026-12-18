@@ -47,15 +47,23 @@
   "presentation": {
     "palette": "Warm",
     "captions": { "layout": "LowerThird", "preset": "emphasis" },
-    "transition": { "kind": "Dissolve", "durationFrames": 6 },
+    "transition": { "kind": "Cut", "durationFrames": 0 },
     "zoom": { "amount": 0.1 }
   },
   "styleExecution": {
+    "projectionVersion": 1,
+    "recipeIdentity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "hardCutFrames": [20, 40],
     "shots": [
-      { "output": { "startFrame": 0, "endFrame": 20 }, "motionPreset": "static" },
-      { "output": { "startFrame": 20, "endFrame": 40 }, "motionPreset": "subtle-pan" },
-      { "output": { "startFrame": 40, "endFrame": 60 }, "motionPreset": "subtle-zoom-pan" }
-    ]
+      { "output": { "startFrame": 0, "endFrame": 20 }, "motionPreset": "static", "motionKeyframes": [{ "outputFrame": 0, "scale": 1, "panX": 0, "panY": 0, "easing": "linear" }] },
+      { "output": { "startFrame": 20, "endFrame": 40 }, "motionPreset": "subtle-pan", "motionKeyframes": [{ "outputFrame": 20, "scale": 1.04, "panX": -0.04, "panY": 0, "easing": "ease-in-out" }, { "outputFrame": 39, "scale": 1.04, "panX": 0.04, "panY": 0, "easing": "ease-in-out" }] },
+      { "output": { "startFrame": 40, "endFrame": 60 }, "motionPreset": "subtle-zoom-pan", "motionKeyframes": [{ "outputFrame": 40, "scale": 1.02, "panX": -0.03, "panY": 0, "easing": "ease-in-out" }, { "outputFrame": 59, "scale": 1.1, "panX": 0.03, "panY": 0, "easing": "ease-in-out" }] }
+    ],
+    "transitions": [
+      { "boundaryFrame": 20, "kind": "cut", "durationFrames": 0, "direction": "none" },
+      { "boundaryFrame": 40, "kind": "cut", "durationFrames": 0, "direction": "none" }
+    ],
+    "captionTokens": [],
+    "fallbackReasons": [{ "code": "style.caption_measurement_unavailable", "message": "Reference caption measurement is unavailable: WindowsOcrUnavailable." }]
   }
 }

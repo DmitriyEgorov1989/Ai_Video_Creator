@@ -363,7 +363,11 @@ function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[
 
 function validateV6StyleExecution(value: Record<string, unknown>, duration: number, issues: ValidationIssue[]): void {
   const execution = value.styleExecution;
-  if (!closedObject(execution, "plan.styleExecution", ["hardCutFrames", "shots"], issues)) return;
+  if (!closedObject(execution, "plan.styleExecution", ["projectionVersion", "recipeIdentity", "hardCutFrames", "shots", "transitions", "captionTokens", "fallbackReasons"], issues)) return;
+  if (execution.projectionVersion !== 1) issues.push(issue("style_execution_projection_version_invalid", "plan.styleExecution.projectionVersion", "Projection version 1 is required."));
+  if (typeof execution.recipeIdentity !== "string" || !/^[0-9a-f]{64}$/.test(execution.recipeIdentity)) {
+    issues.push(issue("style_execution_recipe_identity_invalid", "plan.styleExecution.recipeIdentity", "Recipe identity must be a lowercase SHA-256."));
+  }
   const hardCutFrames: number[] = [];
   if (!Array.isArray(execution.hardCutFrames)) {
     issues.push(issue("style_execution_hard_cuts_invalid", "plan.styleExecution.hardCutFrames", "Hard cuts must be an array of increasing interior frames."));
@@ -387,25 +391,102 @@ function validateV6StyleExecution(value: Record<string, unknown>, duration: numb
   const shotBoundaries: number[] = [];
   execution.shots.forEach((shot, index) => {
     const path = `plan.styleExecution.shots[${index}]`;
-    if (!closedObject(shot, path, ["output", "motionPreset"], issues)) return;
+    if (!closedObject(shot, path, ["output", "motionPreset", "motionKeyframes"], issues)) return;
     if (!validRange(shot.output, `${path}.output`, duration, issues)) return;
-    if (shot.output.startFrame !== expectedStart) issues.push(issue("style_execution_shots_not_contiguous", `${path}.output`, "Style shots must be contiguous."));
-    expectedStart = shot.output.endFrame;
-    if (shot.output.endFrame < duration) shotBoundaries.push(shot.output.endFrame);
+    const output = shot.output;
+    if (output.startFrame !== expectedStart) issues.push(issue("style_execution_shots_not_contiguous", `${path}.output`, "Style shots must be contiguous."));
+    expectedStart = output.endFrame;
+    if (output.endFrame < duration) shotBoundaries.push(output.endFrame);
     if (!["static", "subtle-pan", "subtle-zoom", "subtle-zoom-pan"].includes(String(shot.motionPreset))) {
       issues.push(issue("style_execution_motion_preset_invalid", `${path}.motionPreset`, "Unknown motion preset."));
+    }
+    if (!Array.isArray(shot.motionKeyframes) || shot.motionKeyframes.length === 0) {
+      issues.push(issue("style_execution_motion_keyframes_invalid", `${path}.motionKeyframes`, "At least one motion keyframe is required."));
+    } else {
+      let previousFrame = output.startFrame - 1;
+      shot.motionKeyframes.forEach((keyframe, keyframeIndex) => {
+        const keyframePath = `${path}.motionKeyframes[${keyframeIndex}]`;
+        if (!closedObject(keyframe, keyframePath, ["outputFrame", "scale", "panX", "panY", "easing"], issues)) return;
+        if (!Number.isInteger(keyframe.outputFrame)
+          || Number(keyframe.outputFrame) < output.startFrame
+          || Number(keyframe.outputFrame) >= output.endFrame
+          || Number(keyframe.outputFrame) <= previousFrame
+          || typeof keyframe.scale !== "number" || keyframe.scale < 1 || keyframe.scale > 1.25
+          || typeof keyframe.panX !== "number" || Math.abs(keyframe.panX) > 1
+          || typeof keyframe.panY !== "number" || Math.abs(keyframe.panY) > 1
+          || !["linear", "ease-in-out"].includes(String(keyframe.easing))) {
+          issues.push(issue("style_execution_motion_keyframes_invalid", keyframePath, "Motion keyframe values are outside the closed preset bounds."));
+        }
+        previousFrame = Number(keyframe.outputFrame);
+      });
     }
   });
   if (expectedStart !== duration) issues.push(issue("style_execution_duration_mismatch", "plan.styleExecution.shots", "Style shots must cover the output duration."));
   if (hardCutFrames.length !== shotBoundaries.length || hardCutFrames.some((frame, index) => frame !== shotBoundaries[index])) {
     issues.push(issue("style_execution_boundaries_mismatch", "plan.styleExecution", "Hard cuts must match the interior style shot boundaries."));
   }
+  if (!Array.isArray(execution.transitions) || execution.transitions.length !== hardCutFrames.length) {
+    issues.push(issue("style_execution_transitions_invalid", "plan.styleExecution.transitions", "Exactly one transition is required per interior boundary."));
+  } else {
+    execution.transitions.forEach((transition, index) => {
+      const path = `plan.styleExecution.transitions[${index}]`;
+      if (!closedObject(transition, path, ["boundaryFrame", "kind", "durationFrames", "direction"], issues)) return;
+      const previousBoundary = index === 0 ? 0 : hardCutFrames[index - 1];
+      const nextBoundary = index + 1 < hardCutFrames.length ? hardCutFrames[index + 1] : duration;
+      const maximumDuration = Math.min(Number(transition.boundaryFrame) - previousBoundary, nextBoundary - Number(transition.boundaryFrame));
+      if (transition.boundaryFrame !== hardCutFrames[index]
+        || !["cut", "dissolve", "fade", "wipe"].includes(String(transition.kind))
+        || !Number.isInteger(transition.durationFrames) || Number(transition.durationFrames) < 0
+        || transition.kind === "cut" && transition.durationFrames !== 0
+        || transition.kind !== "cut" && transition.durationFrames === 0
+        || Number(transition.durationFrames) > maximumDuration
+        || !["none", "left", "right", "up", "down"].includes(String(transition.direction))
+        || transition.kind === "wipe" && transition.direction === "none"
+        || transition.kind !== "wipe" && transition.direction !== "none") {
+        issues.push(issue("style_execution_transitions_invalid", path, "Transition must match its boundary and closed preset values."));
+      }
+    });
+  }
+  if (!Array.isArray(execution.captionTokens)) {
+    issues.push(issue("style_execution_caption_tokens_invalid", "plan.styleExecution.captionTokens", "Caption tokens must be an array."));
+  } else {
+    execution.captionTokens.forEach((token, index) => {
+      const path = `plan.styleExecution.captionTokens[${index}]`;
+      if (!closedObject(token, path, ["output", "bbox", "relativeSize", "band", "casing"], issues)) return;
+      const validOutput = closedObject(token.output, `${path}.output`, ["startFrame", "endFrame"], issues)
+        && validRange(token.output, `${path}.output`, duration, issues);
+      const bbox = token.bbox;
+      const bboxValid = closedObject(bbox, `${path}.bbox`, ["x", "y", "width", "height"], issues)
+        && [bbox.x, bbox.y].every((value) => typeof value === "number" && value >= 0 && value <= 1)
+        && [bbox.width, bbox.height].every((value) => typeof value === "number" && value > 0 && value <= 1);
+      const centerY = bboxValid ? Number(bbox.y) + Number(bbox.height) / 2 : -1;
+      const bandValid = token.band === "upper"
+        ? centerY < 1 / 3
+        : token.band === "middle"
+          ? centerY >= 1 / 3 && centerY < 2 / 3
+          : token.band === "lower" && centerY >= 2 / 3;
+      if (!validOutput || !bboxValid
+        || typeof token.relativeSize !== "number" || token.relativeSize <= 0 || token.relativeSize > 1
+        || !bandValid
+        || !["as-spoken", "upper", "lower", "title"].includes(String(token.casing))) {
+        issues.push(issue("style_execution_caption_tokens_invalid", path, "Caption token measurements must use closed normalized values."));
+      }
+    });
+  }
+  if (!Array.isArray(execution.fallbackReasons)) {
+    issues.push(issue("style_execution_fallback_reasons_invalid", "plan.styleExecution.fallbackReasons", "Fallback reasons must be an array."));
+  } else {
+    execution.fallbackReasons.forEach((reason, index) => {
+      const path = `plan.styleExecution.fallbackReasons[${index}]`;
+      if (!closedObject(reason, path, ["code", "message"], issues)) return;
+      requiredString(reason.code, `${path}.code`, issues);
+      requiredString(reason.message, `${path}.message`, issues);
+    });
+  }
 }
 
 export function validateRenderExecution(request: RenderRequest): ValidationIssue[] {
-  return request.schemaVersion === 2 && request.plan.schemaVersion === 6
-    ? [issue("plan_execution_unsupported", "plan.schemaVersion", "Edit Plan V6 execution is not implemented by this renderer.")]
-    : [];
+  return [];
 }
 
 function closedObject(

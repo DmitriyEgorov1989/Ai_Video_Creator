@@ -39,6 +39,17 @@ test("Edit Plan V6 schema accepts closed frame-only style execution", async () =
 
   assert.equal(validate(valid), true, JSON.stringify(validate.errors));
 
+  const measuredCaptions = structuredClone(valid);
+  measuredCaptions.styleExecution.captionTokens = [{
+    output: {startFrame: 0, endFrame: 20},
+    bbox: {x: 0.1, y: 0.7, width: 0.8, height: 0.15},
+    relativeSize: 0.08,
+    band: "lower",
+    casing: "upper",
+  }];
+  measuredCaptions.styleExecution.fallbackReasons = [];
+  assert.equal(validate(measuredCaptions), true, JSON.stringify(validate.errors));
+
   for (const fixtureName of ["edit-plan.v6.invalid-boundaries.json", "edit-plan.v6.invalid-exact-motion.json"]) {
     const candidate = await loadJson(`fixtures/${fixtureName}`);
     assert.equal(validate(candidate), false, fixtureName);

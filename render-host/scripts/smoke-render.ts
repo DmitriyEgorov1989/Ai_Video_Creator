@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { renderRequest } from "../src/render.js";
-import type { CaptionPreset, EditPlanV5, RenderRequest } from "../src/contracts.js";
+import type { CaptionPreset, EditPlanV5, EditPlanV6, RenderRequest } from "../src/contracts.js";
 
 const execFileAsync = promisify(execFile);
 const directory = resolve(".smoke");
@@ -79,6 +79,11 @@ for (const smokeCase of presentationCases) {
   presentationPixels.push(await readPixel(presentationRequest.outputPath, 0.03));
 }
 
+const v6Request = createV6Request();
+await writeFile(join(directory, "style-v6.request.json"), JSON.stringify(v6Request, null, 2));
+await renderRequest(v6Request);
+await verifyMp4(v6Request, 0.8);
+
 for (let index = 1; index < presentationPixels.length; index += 1) {
   const difference = presentationPixels[index].reduce(
     (total, value, channel) => total + Math.abs(value - presentationPixels[0][channel]),
@@ -86,7 +91,7 @@ for (let index = 1; index < presentationPixels.length; index += 1) {
   );
   assert.ok(difference > 20, `Expected ${presentationCases[index].transition} pixels to differ from Cut, got delta ${difference}`);
 }
-console.error(`Smoke render completed: ${1 + presentationCases.length} verified MP4 outputs in ${directory}`);
+console.error(`Smoke render completed: ${2 + presentationCases.length} verified MP4 outputs in ${directory}`);
 
 function createPresentationRequest(smokeCase: {
   name: string;
@@ -140,6 +145,54 @@ function createPresentationRequest(smokeCase: {
     assets: request.schemaVersion === 2 ? request.assets : [],
     plan,
   };
+}
+
+function createV6Request(): RenderRequest {
+  const base = createPresentationRequest({
+    name: "style-v6",
+    palette: "Warm",
+    layout: "LowerThird",
+    preset: "emphasis",
+    transition: "Cut",
+  });
+  assert.equal(base.schemaVersion, 2);
+  const plan: EditPlanV6 = {
+    ...base.plan as EditPlanV5,
+    schemaVersion: 6,
+    styleExecution: {
+      projectionVersion: 1,
+      recipeIdentity: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      hardCutFrames: [12],
+      shots: [
+        {
+          output: {startFrame: 0, endFrame: 12},
+          motionPreset: "subtle-pan",
+          motionKeyframes: [
+            {outputFrame: 0, scale: 1.04, panX: -0.04, panY: 0, easing: "ease-in-out"},
+            {outputFrame: 11, scale: 1.04, panX: 0.04, panY: 0, easing: "ease-in-out"},
+          ],
+        },
+        {
+          output: {startFrame: 12, endFrame: 24},
+          motionPreset: "subtle-zoom",
+          motionKeyframes: [
+            {outputFrame: 12, scale: 1, panX: 0, panY: 0, easing: "ease-in-out"},
+            {outputFrame: 23, scale: 1.1, panX: 0, panY: 0, easing: "ease-in-out"},
+          ],
+        },
+      ],
+      transitions: [{boundaryFrame: 12, kind: "wipe", durationFrames: 6, direction: "left"}],
+      captionTokens: [{
+        output: {startFrame: 0, endFrame: 24},
+        bbox: {x: 0.1, y: 0.7, width: 0.8, height: 0.15},
+        relativeSize: 0.08,
+        band: "lower",
+        casing: "upper",
+      }],
+      fallbackReasons: [],
+    },
+  };
+  return {...base, plan};
 }
 
 async function verifyMp4(renderRequestValue: RenderRequest, expectedDurationSeconds: number): Promise<void> {

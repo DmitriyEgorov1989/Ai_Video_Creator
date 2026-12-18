@@ -49,10 +49,15 @@ public sealed class EditPlanContractDispatcherTests
         plan["schemaVersion"] = 6;
         plan["styleExecution"] = new JsonObject
         {
+            ["projectionVersion"] = 1,
+            ["recipeIdentity"] = new string('a', 64),
             ["hardCutFrames"] = new JsonArray(20),
             ["shots"] = new JsonArray(
-                new JsonObject { ["output"] = new JsonObject { ["startFrame"] = 0, ["endFrame"] = 20 }, ["motionPreset"] = "static" },
-                new JsonObject { ["output"] = new JsonObject { ["startFrame"] = 20, ["endFrame"] = 60 }, ["motionPreset"] = "subtle-zoom-pan" })
+                new JsonObject { ["output"] = new JsonObject { ["startFrame"] = 0, ["endFrame"] = 20 }, ["motionPreset"] = "static", ["motionKeyframes"] = new JsonArray(new JsonObject { ["outputFrame"] = 0, ["scale"] = 1, ["panX"] = 0, ["panY"] = 0, ["easing"] = "linear" }) },
+                new JsonObject { ["output"] = new JsonObject { ["startFrame"] = 20, ["endFrame"] = 60 }, ["motionPreset"] = "subtle-zoom-pan", ["motionKeyframes"] = new JsonArray(new JsonObject { ["outputFrame"] = 20, ["scale"] = 1.02, ["panX"] = 0, ["panY"] = 0, ["easing"] = "ease-in-out" }) }),
+            ["transitions"] = new JsonArray(new JsonObject { ["boundaryFrame"] = 20, ["kind"] = "cut", ["durationFrames"] = 0, ["direction"] = "none" }),
+            ["captionTokens"] = new JsonArray(),
+            ["fallbackReasons"] = new JsonArray()
         };
         using JsonDocument document = JsonDocument.Parse(plan.ToJsonString());
 
@@ -64,6 +69,34 @@ public sealed class EditPlanContractDispatcherTests
     }
 
     [Theory]
+    [InlineData("cut", 0, "none")]
+    [InlineData("dissolve", 6, "none")]
+    [InlineData("fade", 6, "none")]
+    [InlineData("wipe", 6, "left")]
+    public void DispatchesEveryClosedV6Transition(string kind, int durationFrames, string direction)
+    {
+        JsonObject plan = CreateV5Node();
+        plan["schemaVersion"] = 6;
+        plan["styleExecution"] = new JsonObject
+        {
+            ["projectionVersion"] = 1,
+            ["recipeIdentity"] = new string('a', 64),
+            ["hardCutFrames"] = new JsonArray(20),
+            ["shots"] = new JsonArray(
+                new JsonObject { ["output"] = new JsonObject { ["startFrame"] = 0, ["endFrame"] = 20 }, ["motionPreset"] = "static", ["motionKeyframes"] = new JsonArray(new JsonObject { ["outputFrame"] = 0, ["scale"] = 1, ["panX"] = 0, ["panY"] = 0, ["easing"] = "linear" }) },
+                new JsonObject { ["output"] = new JsonObject { ["startFrame"] = 20, ["endFrame"] = 60 }, ["motionPreset"] = "static", ["motionKeyframes"] = new JsonArray(new JsonObject { ["outputFrame"] = 20, ["scale"] = 1, ["panX"] = 0, ["panY"] = 0, ["easing"] = "linear" }) }),
+            ["transitions"] = new JsonArray(new JsonObject { ["boundaryFrame"] = 20, ["kind"] = kind, ["durationFrames"] = durationFrames, ["direction"] = direction }),
+            ["captionTokens"] = new JsonArray(),
+            ["fallbackReasons"] = new JsonArray()
+        };
+        using JsonDocument document = JsonDocument.Parse(plan.ToJsonString());
+
+        EditPlanContractDispatch result = EditPlanContractDispatcher.Dispatch(document.RootElement);
+
+        Assert.Equal(EditPlanContractStatus.Accepted, result.Status);
+    }
+
+    [Theory]
     [InlineData("duplicate-cut", "style_execution.hard_cuts_invalid")]
     [InlineData("cut-at-duration", "style_execution.hard_cuts_invalid")]
     [InlineData("shot-gap", "style_execution.shots_not_contiguous")]
@@ -71,16 +104,24 @@ public sealed class EditPlanContractDispatcherTests
     [InlineData("exact-motion", "style_execution.property_forbidden")]
     [InlineData("code", "style_execution.property_forbidden")]
     [InlineData("boundary-mismatch", "style_execution.boundaries_mismatch")]
+    [InlineData("transition-too-long", "style_execution.transitions_invalid")]
+    [InlineData("caption-band", "style_execution.caption_tokens_invalid")]
+    [InlineData("caption-output-path", "style_execution.property_forbidden")]
     public void RejectsInvalidV6StyleExecution(string mutation, string expectedCode)
     {
         JsonObject plan = CreateV5Node();
         plan["schemaVersion"] = 6;
-        JsonObject firstShot = new() { ["output"] = new JsonObject { ["startFrame"] = 0, ["endFrame"] = 20 }, ["motionPreset"] = "static" };
-        JsonObject secondShot = new() { ["output"] = new JsonObject { ["startFrame"] = 20, ["endFrame"] = 60 }, ["motionPreset"] = "subtle-pan" };
+        JsonObject firstShot = new() { ["output"] = new JsonObject { ["startFrame"] = 0, ["endFrame"] = 20 }, ["motionPreset"] = "static", ["motionKeyframes"] = new JsonArray(new JsonObject { ["outputFrame"] = 0, ["scale"] = 1, ["panX"] = 0, ["panY"] = 0, ["easing"] = "linear" }) };
+        JsonObject secondShot = new() { ["output"] = new JsonObject { ["startFrame"] = 20, ["endFrame"] = 60 }, ["motionPreset"] = "subtle-pan", ["motionKeyframes"] = new JsonArray(new JsonObject { ["outputFrame"] = 20, ["scale"] = 1.04, ["panX"] = 0, ["panY"] = 0, ["easing"] = "ease-in-out" }) };
         plan["styleExecution"] = new JsonObject
         {
+            ["projectionVersion"] = 1,
+            ["recipeIdentity"] = new string('a', 64),
             ["hardCutFrames"] = new JsonArray(20),
-            ["shots"] = new JsonArray(firstShot, secondShot)
+            ["shots"] = new JsonArray(firstShot, secondShot),
+            ["transitions"] = new JsonArray(new JsonObject { ["boundaryFrame"] = 20, ["kind"] = "cut", ["durationFrames"] = 0, ["direction"] = "none" }),
+            ["captionTokens"] = new JsonArray(),
+            ["fallbackReasons"] = new JsonArray()
         };
         if (mutation == "duplicate-cut") plan["styleExecution"]!["hardCutFrames"] = new JsonArray(20, 20);
         if (mutation == "cut-at-duration") plan["styleExecution"]!["hardCutFrames"] = new JsonArray(60);
@@ -89,6 +130,24 @@ public sealed class EditPlanContractDispatcherTests
         if (mutation == "exact-motion") firstShot["scaleTo"] = 1.1;
         if (mutation == "code") firstShot["tsx"] = "<Component />";
         if (mutation == "boundary-mismatch") plan["styleExecution"]!["hardCutFrames"] = new JsonArray(30);
+        if (mutation == "transition-too-long")
+        {
+            plan["styleExecution"]!["transitions"]![0]!["kind"] = "fade";
+            plan["styleExecution"]!["transitions"]![0]!["durationFrames"] = 30;
+        }
+        if (mutation is "caption-band" or "caption-output-path")
+        {
+            JsonObject output = new() { ["startFrame"] = 0, ["endFrame"] = 20 };
+            if (mutation == "caption-output-path") output["path"] = "caption.json";
+            plan["styleExecution"]!["captionTokens"] = new JsonArray(new JsonObject
+            {
+                ["output"] = output,
+                ["bbox"] = new JsonObject { ["x"] = 0.1, ["y"] = 0.1, ["width"] = 0.8, ["height"] = 0.1 },
+                ["relativeSize"] = 0.08,
+                ["band"] = mutation == "caption-band" ? "lower" : "upper",
+                ["casing"] = "as-spoken"
+            });
+        }
         using JsonDocument document = JsonDocument.Parse(plan.ToJsonString());
 
         EditPlanContractDispatch result = EditPlanContractDispatcher.Dispatch(document.RootElement);

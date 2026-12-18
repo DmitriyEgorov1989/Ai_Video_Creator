@@ -24,11 +24,16 @@
     { "id": "audio-director", "version": "1.0.0", "status": "applied", "reasons": [] }
   ],
   "styleProfile": { "id": "11111111111111111111111111111111", "revisionId": "22222222222222222222222222222222", "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "provenance": [{ "analyzerId": "local-style-reference", "analyzerVersion": "1.0.0", "referenceSha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }] },
-  "presentation": { "palette": "Warm", "captions": { "layout": "LowerThird", "preset": "emphasis" }, "transition": { "kind": "Dissolve", "durationFrames": 6 }, "zoom": { "amount": 0.1 } },
+  "presentation": { "palette": "Warm", "captions": { "layout": "LowerThird", "preset": "emphasis" }, "transition": { "kind": "Cut", "durationFrames": 0 }, "zoom": { "amount": 0.1 } },
   "styleExecution": {
+    "projectionVersion": 1,
+    "recipeIdentity": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     "hardCutFrames": [],
     "shots": [
-      { "output": { "startFrame": 0, "endFrame": 60 }, "motionPreset": "subtle-pan", "scaleTo": 1.1, "panX": 0.2, "panY": 0, "easing": "linear", "path": "C:/motion.tsx", "code": "export default null", "tsx": "<Component />" }
-    ]
+      { "output": { "startFrame": 0, "endFrame": 60 }, "motionPreset": "subtle-pan", "motionKeyframes": [{ "outputFrame": 0, "scale": 1.1, "panX": 0.2, "panY": 0, "easing": "linear", "path": "C:/motion.tsx", "code": "export default null", "tsx": "<Component />" }] }
+    ],
+    "transitions": [],
+    "captionTokens": [],
+    "fallbackReasons": []
   }
 }

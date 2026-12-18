@@ -17,6 +17,10 @@ function isV5(plan: EditPlan | ModernPlan): plan is EditPlanV5 | EditPlanV6 {
   return plan.schemaVersion === 5 || plan.schemaVersion === 6;
 }
 
+function isV6(plan: EditPlan | ModernPlan): plan is EditPlanV6 {
+  return plan.schemaVersion === 6;
+}
+
 function isCaptionGroup(caption: Caption | V2CaptionWord | V2CaptionGroup): caption is V2CaptionGroup {
   return "words" in caption;
 }
@@ -49,20 +53,53 @@ function clipStyle(clip: V1Clip | V2Clip, width: number, height: number, frame: 
   }
 
   const crop = resolveCrop(clip, frame);
+  const styleMotion = isV6(plan) ? resolveStyleMotion(plan, frame) : {scale: 1, panX: 0, panY: 0};
   const zoomEffect = isModern(plan) ? activeEffect(plan, "dynamicZoom", frame) : undefined;
   const effectProgress = zoomEffect?.output
     ? (frame - zoomEffect.output.startFrame) / Math.max(1, zoomEffect.output.endFrame - zoomEffect.output.startFrame - 1)
     : 0;
   const cropZoom = crop.zoom * (1 + (zoomEffect?.parameters.amount ?? 0) * effectProgress);
-  const zoom = isV5(plan) ? presentationZoomScale(cropZoom, plan.presentation.zoom.amount) : cropZoom;
+  const zoom = (isV5(plan) ? presentationZoomScale(cropZoom, plan.presentation.zoom.amount) : cropZoom) * styleMotion.scale;
+  const focalX = Math.max(0, Math.min(1, crop.focalX + styleMotion.panX));
+  const focalY = Math.max(0, Math.min(1, crop.focalY + styleMotion.panY));
   return {
     width,
     height,
     objectFit: clip.crop.preset === "fit" ? "contain" : "cover",
-    objectPosition: `${crop.focalX * 100}% ${crop.focalY * 100}%`,
+    objectPosition: `${focalX * 100}% ${focalY * 100}%`,
     transform: zoom === 1 ? undefined : `scale(${zoom})`,
-    transformOrigin: `${crop.focalX * 100}% ${crop.focalY * 100}%`,
+    transformOrigin: `${focalX * 100}% ${focalY * 100}%`,
   };
+}
+
+function resolveStyleMotion(plan: EditPlanV6, frame: number): {scale: number; panX: number; panY: number} {
+  const shot = plan.styleExecution.shots.find((item) => frame >= item.output.startFrame && frame < item.output.endFrame);
+  const keyframes = shot?.motionKeyframes;
+  if (!keyframes?.length) return {scale: 1, panX: 0, panY: 0};
+  const rightIndex = keyframes.findIndex((keyframe) => keyframe.outputFrame >= frame);
+  if (rightIndex <= 0) return rightIndex === 0 ? keyframes[0] : keyframes[keyframes.length - 1];
+  const left = keyframes[rightIndex - 1];
+  const right = keyframes[rightIndex];
+  const rawProgress = (frame - left.outputFrame) / Math.max(1, right.outputFrame - left.outputFrame);
+  const progress = right.easing === "ease-in-out"
+    ? rawProgress * rawProgress * (3 - 2 * rawProgress)
+    : rawProgress;
+  return {
+    scale: left.scale + (right.scale - left.scale) * progress,
+    panX: left.panX + (right.panX - left.panX) * progress,
+    panY: left.panY + (right.panY - left.panY) * progress,
+  };
+}
+
+function wipeClipPath(direction: EditPlanV6["styleExecution"]["transitions"][number]["direction"], progress: number): string | undefined {
+  const hidden = (1 - progress) * 100;
+  switch (direction) {
+    case "left": return `inset(0 ${hidden}% 0 0)`;
+    case "right": return `inset(0 0 0 ${hidden}%)`;
+    case "up": return `inset(0 0 ${hidden}% 0)`;
+    case "down": return `inset(${hidden}% 0 0 0)`;
+    default: return undefined;
+  }
 }
 
 function resolveCrop(clip: V2Clip, frame: number): { focalX: number; focalY: number; zoom: number } {
@@ -112,13 +149,24 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
   const v5CaptionStyle = isV5(plan)
     ? captionPresentation(plan.presentation.captions.layout, plan.presentation.captions.preset, presentationColors!)
     : undefined;
-  const v5TransitionStyle = isV5(plan) && clip
+  const v5TransitionStyle = isV5(plan) && !isV6(plan) && clip
     ? transitionPresentation(
       plan.presentation.transition.kind,
       frame - clip.output.startFrame,
       plan.presentation.transition.durationFrames,
       presentationColors!,
     )
+    : undefined;
+  const v6Transition = isV6(plan)
+    ? plan.styleExecution.transitions.find((item) => item.durationFrames > 0
+      && frame >= item.boundaryFrame - item.durationFrames
+      && frame < item.boundaryFrame)
+    : undefined;
+  const v6TransitionProgress = v6Transition
+    ? (frame - (v6Transition.boundaryFrame - v6Transition.durationFrames)) / v6Transition.durationFrames
+    : 0;
+  const v6CaptionToken = isV6(plan)
+    ? plan.styleExecution.captionTokens.find((item) => frame >= item.output.startFrame && frame < item.output.endFrame)
     : undefined;
 
   return (
@@ -140,6 +188,17 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
         }} />
       ) : null}
       {v5TransitionStyle ? <AbsoluteFill style={v5TransitionStyle} /> : null}
+      {v6Transition ? <AbsoluteFill style={{
+        backgroundColor: v6Transition.kind === "dissolve" ? foreground : theme,
+        opacity: v6Transition.kind === "cut"
+          ? 0
+          : v6Transition.kind === "fade"
+            ? Math.sin(v6TransitionProgress * Math.PI)
+            : Math.sin(v6TransitionProgress * Math.PI) * 0.65,
+        clipPath: v6Transition.kind === "wipe"
+          ? wipeClipPath(v6Transition.direction, v6TransitionProgress)
+          : undefined,
+      }} /> : null}
       {audio && !isModern(plan) ? plan.audio.sourceClips.map((audioClip) => {
         const videoClip = plan.video.clips.find((item) => item.segmentId === audioClip.segmentId);
         if (!videoClip) return null;
@@ -201,6 +260,22 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
               ? captionOpacity(frame, caption.output)
               : 1,
             ...v5CaptionStyle,
+            ...(v6CaptionToken ? {
+              top: v6CaptionToken.bbox.y * height,
+              bottom: undefined,
+              left: v6CaptionToken.bbox.x * width,
+              right: undefined,
+              width: v6CaptionToken.bbox.width * width,
+              minHeight: v6CaptionToken.bbox.height * height,
+              fontSize: v6CaptionToken.relativeSize * height,
+              textTransform: v6CaptionToken.casing === "upper"
+                ? "uppercase"
+                : v6CaptionToken.casing === "lower"
+                  ? "lowercase"
+                  : v6CaptionToken.casing === "title"
+                    ? "capitalize"
+                    : "none",
+            } satisfies React.CSSProperties : {}),
           }}>
             {captionGroup
               ? captionGroup.words.map((word, index) => (
