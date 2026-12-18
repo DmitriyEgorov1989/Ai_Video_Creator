@@ -301,6 +301,14 @@ public sealed class RenderingStageExecutorTests
                 Assert.True(audioRequest.Denoise);
             });
 
+            ArtifactRecord rendered = Assert.IsType<ArtifactRecord>(
+                await artifacts.FindLatestAsync(created.JobId, created.VariantId, "render-output", CancellationToken.None));
+            using JsonDocument renderMetadata = JsonDocument.Parse(Assert.IsType<string>(rendered.MetadataJson));
+            Assert.Equal("plan-hash", renderMetadata.RootElement.GetProperty("planHash").GetString());
+            Assert.Equal(
+                Convert.ToHexStringLower(SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(host.RequestJson!))),
+                renderMetadata.RootElement.GetProperty("requestHash").GetString());
+
             StageExecutionResult repeat = await executor.ExecuteAsync(
                 (await new SqliteJobStateStore(connectionString).GetAsync(created.JobId, CancellationToken.None))!,
                 CancellationToken.None);

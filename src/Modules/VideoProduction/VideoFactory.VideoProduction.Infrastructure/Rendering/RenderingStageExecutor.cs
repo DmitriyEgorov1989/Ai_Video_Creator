@@ -189,7 +189,7 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
                 "The source artifact file does not exist.");
         }
 
-        Dictionary<ArtifactId, string> masterPaths = [];
+        Dictionary<ArtifactId, (ArtifactRecord Artifact, string Path)> masterPaths = [];
         foreach (ArtifactId masterAssetId in revision.Plan.Video.Clips
                      .Select(clip => clip.Mapping.MasterAssetId)
                      .Distinct())
@@ -216,7 +216,7 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
                     "A master artifact file no longer matches its registered size and SHA-256.");
             }
 
-            masterPaths.Add(masterAssetId, masterPath);
+            masterPaths.Add(masterAssetId, (master, masterPath));
         }
 
         string attemptDirectory = Path.Combine(
@@ -231,11 +231,11 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
         string requestPath = Path.Combine(attemptDirectory, "request.json");
         string outputPath = Path.Combine(attemptDirectory, "output.rendering.mp4");
 
-        IReadOnlyDictionary<ArtifactId, string> renderAssets = masterPaths.Count == 0
-            ? new Dictionary<ArtifactId, string> { [job.Request.SourceAssetId] = sourcePath }
+        IReadOnlyDictionary<ArtifactId, (ArtifactRecord Artifact, string Path)> renderAssets = masterPaths.Count == 0
+            ? new Dictionary<ArtifactId, (ArtifactRecord, string)> { [job.Request.SourceAssetId] = (source, sourcePath) }
             : masterPaths;
-        Dictionary<ArtifactId, RenderSource> renderSources = [];
-        foreach ((ArtifactId assetId, string renderSourcePath) in renderAssets)
+        Dictionary<ArtifactId, VerifiedRenderAsset> renderSources = [];
+        foreach ((ArtifactId assetId, (ArtifactRecord artifact, string renderSourcePath)) in renderAssets)
         {
             MediaProbeResult probe = await mediaProbe.ProbeAsync(
                 new ProbeRequest(renderSourcePath, TimeSpan.FromSeconds(30), maxOutputBytes),
@@ -274,14 +274,23 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
                 }
             }
 
-            renderSources.Add(assetId, new RenderSource(
+            renderSources.Add(assetId, new VerifiedRenderAsset(
+                artifact,
                 renderSourcePath,
                 audioPath,
                 metadata.VideoStreams[0].AverageFrameRate ?? new FrameRate(30, 1),
                 metadata.DurationMicroseconds));
         }
 
-        string requestJson = BuildRequestJson(job, revision, renderSources, outputPath, encodingProfile);
+        RenderRequestMappingResult mapping = VersionedRenderRequestMapper.Map(
+            revision,
+            renderSources,
+            outputPath,
+            encodingProfile);
+        if (mapping is RenderRequestMappingResult.Failure mappingFailure)
+            return StageExecutionResult.Permanent(mappingFailure.ErrorCode, mappingFailure.ErrorMessage);
+        RenderRequestMappingResult.Success mappedRequest = (RenderRequestMappingResult.Success)mapping;
+        string requestJson = mappedRequest.Json;
         await File.WriteAllTextAsync(requestPath, requestJson, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), cancellationToken);
 
         RenderHostResult result = await renderHost.RenderAsync(
@@ -349,6 +358,7 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
                 variantId = job.VariantId,
                 planRevisionId = revision.RevisionId.ToString(),
                 revision.PlanHash,
+                mappedRequest.RequestHash,
                 rendererConfig = RendererConfigKey(),
                 sources = sourceLineage,
                 durationFrames = result.DurationFrames
@@ -411,10 +421,18 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
         AudioLoudnessLufs.ToString(System.Globalization.CultureInfo.InvariantCulture),
         AudioTruePeakDbtp.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-    private static string BuildRequestJson(
-        JobCreationRecord job,
+}
+
+internal static class RenderRequestContractProjection
+{
+    private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
+    };
+
+    internal static string BuildRequestJson(
         EditPlanRevision revision,
-        IReadOnlyDictionary<ArtifactId, RenderSource> renderSources,
+        IReadOnlyDictionary<ArtifactId, VerifiedRenderAsset> renderSources,
         string outputPath,
         OutputEncodingProfile encodingProfile)
     {
@@ -437,8 +455,8 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
             object v2Request = new
             {
                 schemaVersion = 2,
-                jobId = job.JobId.ToString(),
-                variantId = job.VariantId.ToString(),
+                jobId = revision.JobId.ToString(),
+                variantId = revision.VariantId.ToString(),
                 plan = serializedPlan,
                 assets = renderSources.Select(asset => new
                 {
@@ -460,12 +478,12 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
             });
         }
 
-        RenderSource? legacySource = renderSources.Values.SingleOrDefault();
+        VerifiedRenderAsset? legacySource = renderSources.Values.SingleOrDefault();
         object request = new
         {
             schemaVersion = 1,
-            jobId = job.JobId.ToString(),
-            variantId = job.VariantId.ToString(),
+            jobId = revision.JobId.ToString(),
+            variantId = revision.VariantId.ToString(),
             plan = serializedPlan,
             assets = renderSources.Select(asset => new
                 {
@@ -494,7 +512,7 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
     private static JsonNode BuildV3Plan(
         EditPlan plan,
         ReelsPresentationPlan presentation,
-        IReadOnlyDictionary<ArtifactId, RenderSource> renderSources)
+        IReadOnlyDictionary<ArtifactId, VerifiedRenderAsset> renderSources)
     {
         JsonObject document = JsonSerializer.SerializeToNode(BuildV2Plan(plan, presentation), JsonOptions)!.AsObject();
         document["schemaVersion"] = 3;
@@ -517,7 +535,7 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
         EditPlan plan,
         ReelsPresentationPlan presentation,
         EditPlanAudit audit,
-        IReadOnlyDictionary<ArtifactId, RenderSource> renderSources)
+        IReadOnlyDictionary<ArtifactId, VerifiedRenderAsset> renderSources)
     {
         JsonObject document = BuildV3Plan(plan, presentation, renderSources).AsObject();
         document["schemaVersion"] = 4;
@@ -543,7 +561,7 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
         EditPlan plan,
         ReelsPresentationPlan presentation,
         EditPlanAudit audit,
-        IReadOnlyDictionary<ArtifactId, RenderSource> renderSources)
+        IReadOnlyDictionary<ArtifactId, VerifiedRenderAsset> renderSources)
     {
         PinnedStyleProfileProjection profile = presentation.StyleProfile
             ?? throw new InvalidOperationException("Edit Plan V5 requires a pinned style profile projection.");
@@ -583,7 +601,7 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
         EditPlan plan,
         ReelsPresentationPlan presentation,
         EditPlanAudit audit,
-        IReadOnlyDictionary<ArtifactId, RenderSource> renderSources)
+        IReadOnlyDictionary<ArtifactId, VerifiedRenderAsset> renderSources)
     {
         StyleExecutionProjection execution = presentation.StyleExecution
             ?? throw new InvalidOperationException("Edit Plan V6 requires a style execution projection.");
@@ -820,9 +838,4 @@ public sealed class RenderingStageExecutor : IJobStageExecutor
         _ => throw new ArgumentOutOfRangeException(nameof(style))
     };
 
-    private sealed record RenderSource(
-        string VideoPath,
-        string? AudioPath,
-        FrameRate FrameRate,
-        long DurationMicroseconds);
 }
