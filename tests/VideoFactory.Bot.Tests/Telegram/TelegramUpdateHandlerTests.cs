@@ -781,6 +781,42 @@ public sealed class TelegramUpdateHandlerTests
     }
 
     [Fact]
+    public async Task ResendWithUnknownPreviousResultRequiresOwnerReconciliation()
+    {
+        JobCreationRecord job = new(
+            JobId.New(),
+            VariantId.New(),
+            new JobRequest(ArtifactId.New(), "comment", ProductionMode.Fast, new ProductionSettings(null, true, false)),
+            JobProgress.Restore(JobStatus.Completed, ProductionStage.Delivery, ProductionMode.Fast, ProductionMode.Fast, null),
+            null)
+        {
+            TelegramUserId = 123456789
+        };
+        FakeResponder responder = new();
+        TelegramUpdateHandler handler = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new LimitsOptions(),
+            new FakeDownloader(),
+            new FakeArtifactStore(),
+            new FakePersistentIntakeStore(),
+            responder,
+            repeatDeliveryUseCase: new RepeatDeliveryUseCase(
+                new RepeatStateStore(job),
+                new RepeatArtifactSource("unused"),
+                new RepeatDelivery(),
+                new RepeatRequestStore(pending: true),
+                new RepeatReceiptStore()));
+
+        await handler.HandleAsync(
+            new TelegramUpdate(123456789, 123456789, $"/resend {job.JobId}", null) { UpdateId = 77 },
+            CancellationToken.None);
+
+        Assert.Equal(
+            "Статус предыдущей доставки неясен: Telegram мог принять ролик. Повторная отправка заблокирована; требуется ручная проверка владельцем.",
+            responder.Messages.Single());
+    }
+
+    [Fact]
     public async Task RemountCommandCreatesAlternativeVariantFromCompletedJob()
     {
         JobCreationRecord job = new(
@@ -1234,10 +1270,11 @@ public sealed class TelegramUpdateHandlerTests
         }
     }
 
-    private sealed class RepeatRequestStore : IRepeatDeliveryRequestStore
+    private sealed class RepeatRequestStore(bool pending = false) : IRepeatDeliveryRequestStore
     {
         public Task<RepeatDeliveryRequestStart?> FindAsync(long telegramUpdateId, CancellationToken cancellationToken) =>
-            Task.FromResult<RepeatDeliveryRequestStart?>(null);
+            Task.FromResult<RepeatDeliveryRequestStart?>(
+                pending ? new RepeatDeliveryRequestStart.Pending() : null);
 
         public Task<RepeatDeliveryRequestStart> TryStartAsync(RepeatDeliveryCommand command, CancellationToken cancellationToken) =>
             Task.FromResult<RepeatDeliveryRequestStart>(new RepeatDeliveryRequestStart.Started());
@@ -1250,11 +1287,21 @@ public sealed class TelegramUpdateHandlerTests
         public Task<DeliveryIntentStart> TryStartAsync(DeliveryIntent intent, CancellationToken cancellationToken) =>
             Task.FromResult<DeliveryIntentStart>(new DeliveryIntentStart.Started());
 
+        public Task<DeliveryIntentStart> TryStartRepeatAsync(DeliveryIntent intent, CancellationToken cancellationToken) =>
+            Task.FromResult<DeliveryIntentStart>(new DeliveryIntentStart.Started());
+
         public Task CompleteAsync(DeliveryReceipt receipt, CancellationToken cancellationToken) => Task.CompletedTask;
+
+        public Task<DeliveryReconciliationResult> ReconcileAsync(
+            DeliveryReconciliation reconciliation,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task AppendAsync(DeliveryReceipt receipt, CancellationToken cancellationToken) => Task.CompletedTask;
 
         public Task<bool> HasSucceededAsync(JobId jobId, VariantId variantId, ArtifactId artifactId, long recipientId, CancellationToken cancellationToken) =>
+            Task.FromResult(false);
+
+        public Task<bool> HasUncertainAsync(JobId jobId, VariantId variantId, ArtifactId artifactId, long recipientId, CancellationToken cancellationToken) =>
             Task.FromResult(false);
     }
 }

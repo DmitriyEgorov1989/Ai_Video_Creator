@@ -78,6 +78,8 @@ public sealed class StyleSimilarityCritique : IStyleSimilarityCritique
             return Failed(failed.ErrorCode, failed.ErrorMessage);
         if (analysis is ReferenceStyleStructureResult.Cancelled cancelled)
             return new StyleSimilarityCritiqueResult.Cancelled(cancelled.ErrorCode, cancelled.ErrorMessage);
+        if (analysis is ReferenceStyleStructureResult.UnknownResult unknown)
+            return Failed("style_similarity.unknown_result", unknown.ErrorMessage);
 
         ReferenceStyleStructureResult.Succeeded succeeded = (ReferenceStyleStructureResult.Succeeded)analysis;
         if (!string.Equals(

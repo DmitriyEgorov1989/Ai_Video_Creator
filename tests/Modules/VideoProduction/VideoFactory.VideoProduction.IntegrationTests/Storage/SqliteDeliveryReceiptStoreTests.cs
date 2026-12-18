@@ -84,7 +84,7 @@ public sealed class SqliteDeliveryReceiptStoreTests
 
             Assert.IsType<DeliveryIntentStart.Started>(
                 await new SqliteDeliveryReceiptStore(connectionString).TryStartAsync(intent, CancellationToken.None));
-            Assert.IsType<DeliveryIntentStart.Indeterminate>(
+            Assert.IsType<DeliveryIntentStart.DeliveryUncertain>(
                 await new SqliteDeliveryReceiptStore(connectionString).TryStartAsync(
                     intent with { ReceiptId = Guid.NewGuid() }, CancellationToken.None));
 
@@ -97,6 +97,94 @@ public sealed class SqliteDeliveryReceiptStoreTests
             Assert.IsType<DeliveryIntentStart.AlreadySucceeded>(
                 await new SqliteDeliveryReceiptStore(connectionString).TryStartAsync(
                     intent with { ReceiptId = Guid.NewGuid() }, CancellationToken.None));
+
+            DeliveryIntent repeatIntent = intent with { ReceiptId = Guid.NewGuid() };
+            Assert.IsType<DeliveryIntentStart.Started>(
+                await new SqliteDeliveryReceiptStore(connectionString).TryStartRepeatAsync(
+                    repeatIntent, CancellationToken.None));
+            Assert.IsType<DeliveryIntentStart.DeliveryUncertain>(
+                await new SqliteDeliveryReceiptStore(connectionString).TryStartRepeatAsync(
+                    intent with { ReceiptId = Guid.NewGuid() }, CancellationToken.None));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Theory]
+    [InlineData(DeliveryReconciliationResolution.Confirmed)]
+    [InlineData(DeliveryReconciliationResolution.Failed)]
+    public async Task ManualReconciliationResolvesSendingIntentSafely(DeliveryReconciliationResolution resolution)
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"delivery-reconciliation-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string connectionString = $"Data Source={Path.Combine(directory, "receipts.sqlite")}";
+            await new SqliteMigrationRunner(connectionString).InitializeAsync(CancellationToken.None);
+            JobId jobId = JobId.New();
+            VariantId variantId = VariantId.New();
+            ArtifactId artifactId = ArtifactId.New();
+            string hash = new('a', 64);
+            await SeedDeliveryIdentityAsync(connectionString, jobId, variantId, [(artifactId, hash, 123L)]);
+            DeliveryIntent intent = new(Guid.NewGuid(), jobId, variantId, artifactId, 42, hash, 123);
+            SqliteDeliveryReceiptStore store = new(connectionString);
+            Assert.IsType<DeliveryIntentStart.Started>(await store.TryStartAsync(intent, CancellationToken.None));
+
+            DeliveryReconciliationResult result = await store.ReconcileAsync(
+                new DeliveryReconciliation(
+                    intent.ReceiptId,
+                    resolution,
+                    resolution == DeliveryReconciliationResolution.Confirmed ? "message-1" : null,
+                    resolution == DeliveryReconciliationResolution.Confirmed ? hash : null,
+                    resolution == DeliveryReconciliationResolution.Confirmed ? 123 : null,
+                    "Owner verified the Telegram chat."),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryReconciliationResult.Reconciled, result);
+            DeliveryIntentStart next = await store.TryStartAsync(
+                intent with { ReceiptId = Guid.NewGuid() }, CancellationToken.None);
+            if (resolution == DeliveryReconciliationResolution.Confirmed)
+                Assert.IsType<DeliveryIntentStart.AlreadySucceeded>(next);
+            else
+                Assert.IsType<DeliveryIntentStart.Started>(next);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(directory, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ConfirmedReconciliationRejectsMismatchedUploadEvidence()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"delivery-reconciliation-invalid-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string connectionString = $"Data Source={Path.Combine(directory, "receipts.sqlite")}";
+            await new SqliteMigrationRunner(connectionString).InitializeAsync(CancellationToken.None);
+            JobId jobId = JobId.New();
+            VariantId variantId = VariantId.New();
+            ArtifactId artifactId = ArtifactId.New();
+            string hash = new('a', 64);
+            await SeedDeliveryIdentityAsync(connectionString, jobId, variantId, [(artifactId, hash, 123L)]);
+            DeliveryIntent intent = new(Guid.NewGuid(), jobId, variantId, artifactId, 42, hash, 123);
+            SqliteDeliveryReceiptStore store = new(connectionString);
+            await store.TryStartAsync(intent, CancellationToken.None);
+
+            DeliveryReconciliationResult result = await store.ReconcileAsync(
+                new DeliveryReconciliation(
+                    intent.ReceiptId, DeliveryReconciliationResolution.Confirmed, "message-1",
+                    new string('b', 64), 123, "Owner verified the Telegram chat."),
+                CancellationToken.None);
+
+            Assert.Equal(DeliveryReconciliationResult.InvalidEvidence, result);
+            Assert.IsType<DeliveryIntentStart.DeliveryUncertain>(await store.TryStartAsync(
+                intent with { ReceiptId = Guid.NewGuid() }, CancellationToken.None));
         }
         finally
         {

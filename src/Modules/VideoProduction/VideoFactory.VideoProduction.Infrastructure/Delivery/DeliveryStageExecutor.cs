@@ -168,10 +168,10 @@ public sealed class DeliveryStageExecutor : IJobStageExecutor
         DeliveryIntentStart start = await receiptStore.TryStartAsync(intent, cancellationToken);
         if (start is DeliveryIntentStart.AlreadySucceeded)
             return StageExecutionResult.Success("delivery.already_succeeded", "The final artifact was already delivered.");
-        if (start is DeliveryIntentStart.Indeterminate)
+        if (start is DeliveryIntentStart.DeliveryUncertain)
             return StageExecutionResult.Permanent(
                 "delivery.unknown_result",
-                "A previous delivery attempt has an unknown result and cannot be resent automatically.");
+                "DeliveryUncertain: Telegram may have accepted the video. Automatic resend is blocked; owner reconciliation is required.");
 
         VideoDeliveryResult result = await delivery.SendAsync(
             new VideoDeliveryRequest(job.JobId, job.VariantId, path, "Готовый ролик", recipientId),

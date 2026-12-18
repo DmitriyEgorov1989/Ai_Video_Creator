@@ -92,6 +92,30 @@ public sealed class StyleProfileCreationWorkerTests
     }
 
     [Fact]
+    public async Task UnknownResultKeepsIntakeRecoverableAndNotifiesOnlyOnce()
+    {
+        WorkerStore store = new(CreateIntake(StyleProfileIntakeStatus.Analyzing));
+        CapturingResponder responder = new();
+        StubWorker worker = new(
+            store,
+            responder,
+            new CreateStyleProfileResult.UnknownResult(
+                "analysis.mimic_unknown_result",
+                "provider diagnostic"));
+
+        await worker.RunOnceAsync(CancellationToken.None);
+        await worker.RunOnceAsync(CancellationToken.None);
+
+        Assert.Equal(StyleProfileIntakeStatus.Analyzing, Assert.Single(store.Intakes).Status);
+        Assert.Equal(0, store.FailCalls);
+        Assert.Equal(0, store.CancelCalls);
+        Assert.Equal(
+            "Результат анализа шаблона неизвестен. Автоматический повтор остановлен; требуется ручная проверка.",
+            Assert.Single(responder.Messages));
+        Assert.DoesNotContain("provider", responder.Messages[0], StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task FailedApprovalNotificationIsRetriedOnNextPollingPass()
     {
         StyleProfileIntakeSession intake = CreateIntake(StyleProfileIntakeStatus.Analyzing);

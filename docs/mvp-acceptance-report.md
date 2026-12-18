@@ -161,7 +161,7 @@ Telegram или платном API вызове.
 | Critique | незавершённая attempt и restart | тот же Variant продолжает Critique, завершённая попытка переиспользуется | `RestartRecoversInterruptedAttemptAtEveryStage`, `CritiqueStageExecutorTests` |
 | Verification | изменённый render после регистрации | QA не запускается, QA report и final MP4 не создаются | `VerificationPrivacyTests.ChangedRenderIsRejectedBeforeQualityAssurance` |
 | Packaging | failed/tampered QA; остановка между публикацией файла и регистрацией artifact | непроверенный MP4 не публикуется; повтор регистрирует один final artifact | `PackagingSafetyTests` |
-| Delivery | временная ошибка отправки; restart до или после сохранённой receipt | существующий final используется без render; успешная receipt исключает повтор; незавершённое `sending` intent блокирует автоматический resend | `StageFaultTests`, `DeliveryStageExecutorTests`, `TelegramToDeliveryAcceptanceTests` |
+| Delivery | временная ошибка отправки; restart до или после сохранённой receipt | существующий final используется без render; успешная receipt исключает повтор; незавершённое `sending` intent даёт `DeliveryUncertain`, блокирует автоматический resend и требует ручной reconciliation; evidence и пользовательская диагностика отличают его от `Failed` и `Confirmed` | `StageFaultTests`, `DeliveryUncertainRecoveryTests`, `DeliveryStageExecutorTests`, `TelegramToDeliveryAcceptanceTests` |
 
 Для всех восьми стадий переход после незавершённой attempt проверяет
 `SequentialJobProcessorTests.RestartRecoversInterruptedAttemptAtEveryStage`.

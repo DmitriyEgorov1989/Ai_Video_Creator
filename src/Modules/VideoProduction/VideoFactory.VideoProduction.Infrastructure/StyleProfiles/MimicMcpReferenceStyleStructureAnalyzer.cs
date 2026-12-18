@@ -44,6 +44,8 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
         if (options.MaxOutputBytes <= 0) throw new ArgumentOutOfRangeException(nameof(options));
         if (options.MaxConcurrentSessions <= 0) throw new ArgumentOutOfRangeException(nameof(options));
         if (options.MaxReferenceDuration <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options));
+        if (options.MaxWorkspaceBytes <= 0) throw new ArgumentOutOfRangeException(nameof(options));
+        if (options.StaleWorkingDirectoryAge <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options));
         sessionSlots = new SemaphoreSlim(options.MaxConcurrentSessions, options.MaxConcurrentSessions);
     }
 
@@ -55,9 +57,22 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
         ArgumentNullException.ThrowIfNull(request);
         if (!TryValidatePaths(request.FilePath, out string validationCode, out string pathError))
             return Failed(validationCode, pathError);
+        try
+        {
+            CleanupStaleWorkingDirectories();
+            if (IsWorkspaceOverBudget())
+                return Failed(
+                    "analysis.mimic_workspace_budget_exceeded",
+                    $"Mimic workspace exceeds the configured {options.MaxWorkspaceBytes} byte limit.");
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or OverflowException)
+        {
+            return Failed("analysis.mimic_workspace_invalid", exception.Message);
+        }
         using var deadline = new CancellationTokenSource(options.Deadline - options.ShutdownTimeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         bool entered = false;
+        bool toolCallStarted = false;
         string? workingDirectory = null;
         try
         {
@@ -85,10 +100,15 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             if (!string.Equals(tool.InputSchemaSha256, ExpectedSchemaSha256, StringComparison.Ordinal))
                 return Failed("analysis.mimic_schema_drift", "Mimic analyze_reference input schema does not match the pinned schema.");
 
+            toolCallStarted = true;
             MimicMcpCallResult call = await session.CallToolAsync(
                 ToolName,
                 new Dictionary<string, object?> { ["video"] = request.FilePath },
                 linked.Token);
+            if (IsWorkspaceOverBudget())
+                return Failed(
+                    "analysis.mimic_workspace_budget_exceeded",
+                    $"Mimic workspace exceeds the configured {options.MaxWorkspaceBytes} byte limit.");
             long outputBytes = call.TextContent.Sum(static text => (long)Encoding.UTF8.GetByteCount(text));
             if (outputBytes > options.MaxOutputBytes)
                 return Failed("analysis.mimic_output_limit", "Mimic text output exceeded the configured byte limit.");
@@ -109,13 +129,21 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            return new ReferenceStyleStructureResult.Cancelled("analysis.cancelled", "Mimic analysis was cancelled.");
+            return toolCallStarted
+                ? new ReferenceStyleStructureResult.UnknownResult(
+                    "analysis.mimic_unknown_result",
+                    "Mimic may have completed after host cancellation and will not be repeated automatically.")
+                : new ReferenceStyleStructureResult.Cancelled("analysis.cancelled", "Mimic analysis was cancelled.");
         }
         catch (OperationCanceledException)
         {
-            return new ReferenceStyleStructureResult.Cancelled(
-                "analysis.mimic_timeout",
-                $"Mimic deadline exceeded after {options.Deadline.TotalMilliseconds:0} ms.");
+            return toolCallStarted
+                ? new ReferenceStyleStructureResult.UnknownResult(
+                    "analysis.mimic_unknown_result",
+                    $"Mimic may have completed after the {options.Deadline.TotalMilliseconds:0} ms deadline and will not be repeated automatically.")
+                : new ReferenceStyleStructureResult.Cancelled(
+                    "analysis.mimic_timeout",
+                    $"Mimic deadline exceeded after {options.Deadline.TotalMilliseconds:0} ms.");
         }
         catch (Exception exception) when (exception is IOException
             or UnauthorizedAccessException
@@ -123,7 +151,11 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             or McpException
             or ClientTransportClosedException)
         {
-            return Failed("analysis.mimic_failed", exception.Message);
+            return toolCallStarted
+                ? new ReferenceStyleStructureResult.UnknownResult(
+                    "analysis.mimic_unknown_result",
+                    $"Mimic transport closed after the tool call started: {exception.Message}")
+                : Failed("analysis.mimic_failed", exception.Message);
         }
         finally
         {
@@ -330,6 +362,41 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
         string directory = Path.Combine(options.WorkspaceRoot, $"mimic-{Guid.NewGuid():N}");
         Directory.CreateDirectory(directory);
         return directory;
+    }
+
+    private void CleanupStaleWorkingDirectories()
+    {
+        DateTime threshold = DateTime.UtcNow - options.StaleWorkingDirectoryAge;
+        foreach (string directory in Directory.EnumerateDirectories(
+                     options.WorkspaceRoot, "mimic-*", SearchOption.TopDirectoryOnly))
+        {
+            try
+            {
+                if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) == 0
+                    && Directory.GetLastWriteTimeUtc(directory) <= threshold)
+                    Directory.Delete(directory, recursive: true);
+            }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private bool IsWorkspaceOverBudget()
+    {
+        long total = 0;
+        EnumerationOptions enumeration = new()
+        {
+            RecurseSubdirectories = true,
+            AttributesToSkip = FileAttributes.ReparsePoint,
+            IgnoreInaccessible = false
+        };
+        foreach (string file in Directory.EnumerateFiles(options.WorkspaceRoot, "*", enumeration))
+        {
+            total = checked(total + new FileInfo(file).Length);
+            if (total > options.MaxWorkspaceBytes) return true;
+        }
+        return false;
     }
 
     private bool TryValidatePaths(string videoPath, out string errorCode, out string error)

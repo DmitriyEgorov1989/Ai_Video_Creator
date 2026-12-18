@@ -44,6 +44,47 @@ public sealed record DeliveryIntent(
     string ExpectedSha256,
     long ExpectedSizeBytes);
 
+/// <summary>Ручное решение владельца для доставки с неизвестным результатом.</summary>
+public enum DeliveryReconciliationResolution
+{
+    /// <summary>Владелец подтвердил доставку и предоставил проверяемые данные upload.</summary>
+    Confirmed,
+
+    /// <summary>Владелец подтвердил отсутствие доставки; следующая попытка может быть начата отдельно.</summary>
+    Failed
+}
+
+/// <summary>Ручное решение по незавершённому delivery intent.</summary>
+/// <param name="ReceiptId">Идентификатор intent со статусом <c>sending</c>.</param>
+/// <param name="Resolution">Подтверждённый владельцем результат.</param>
+/// <param name="RemoteMessageId">Идентификатор сообщения при подтверждении или <see langword="null"/> при отсутствии доставки.</param>
+/// <param name="UploadedSha256">Проверенный SHA-256 upload при подтверждении или <see langword="null"/> при отсутствии доставки.</param>
+/// <param name="UploadedSizeBytes">Проверенный размер upload в байтах при подтверждении или <see langword="null"/> при отсутствии доставки.</param>
+/// <param name="Reason">Непустое безопасное обоснование ручного решения без секретов и пользовательского содержимого.</param>
+public sealed record DeliveryReconciliation(
+    Guid ReceiptId,
+    DeliveryReconciliationResolution Resolution,
+    string? RemoteMessageId,
+    string? UploadedSha256,
+    long? UploadedSizeBytes,
+    string Reason);
+
+/// <summary>Результат ручного согласования delivery intent.</summary>
+public enum DeliveryReconciliationResult
+{
+    /// <summary>Решение сохранено.</summary>
+    Reconciled,
+
+    /// <summary>Receipt не найден.</summary>
+    NotFound,
+
+    /// <summary>Receipt уже вышел из состояния <c>sending</c>.</summary>
+    AlreadyReconciled,
+
+    /// <summary>Решение не содержит согласованных проверяемых данных.</summary>
+    InvalidEvidence
+}
+
 /// <summary>Результат восстановления или регистрации намерения доставки.</summary>
 public abstract record DeliveryIntentStart
 {
@@ -54,7 +95,7 @@ public abstract record DeliveryIntentStart
     public sealed record AlreadySucceeded : DeliveryIntentStart;
 
     /// <summary>Сохранено намерение без достоверного результата; автоматическая повторная отправка запрещена.</summary>
-    public sealed record Indeterminate : DeliveryIntentStart;
+    public sealed record DeliveryUncertain : DeliveryIntentStart;
 }
 
 /// <summary>Сохраняет результат каждой попытки доставки.</summary>
@@ -66,10 +107,24 @@ public interface IDeliveryReceiptStore
     /// <returns>Разрешение начать отправку либо восстановленное состояние.</returns>
     Task<DeliveryIntentStart> TryStartAsync(DeliveryIntent intent, CancellationToken cancellationToken);
 
+    /// <summary>Атомарно начинает явно запрошенную повторную доставку, игнорируя прошлый success, но блокируя незавершённый intent.</summary>
+    /// <param name="intent">Намерение повторной доставки.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns><c>Started</c> либо <c>DeliveryUncertain</c>; автоматическая отправка при uncertainty запрещена.</returns>
+    Task<DeliveryIntentStart> TryStartRepeatAsync(DeliveryIntent intent, CancellationToken cancellationToken);
+
     /// <summary>Идемпотентно завершает ранее сохранённое намерение результатом попытки.</summary>
     /// <param name="receipt">Итоговая запись с тем же идентификатором, что у намерения.</param>
     /// <param name="cancellationToken">Токен отмены.</param>
     Task CompleteAsync(DeliveryReceipt receipt, CancellationToken cancellationToken);
+
+    /// <summary>Атомарно применяет явное ручное решение к intent с неизвестным результатом.</summary>
+    /// <param name="reconciliation">Решение владельца и проверяемые данные подтверждённой доставки.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>Ожидаемый результат без автоматической повторной отправки.</returns>
+    Task<DeliveryReconciliationResult> ReconcileAsync(
+        DeliveryReconciliation reconciliation,
+        CancellationToken cancellationToken);
 
     /// <summary>Сохраняет результат одной попытки доставки.</summary>
     /// <param name="receipt">Неизменяемая запись попытки.</param>
@@ -84,6 +139,20 @@ public interface IDeliveryReceiptStore
     /// <param name="cancellationToken">Токен отмены.</param>
     /// <returns><see langword="true"/>, если успешная доставка уже сохранена.</returns>
     Task<bool> HasSucceededAsync(
+        JobId jobId,
+        VariantId variantId,
+        ArtifactId artifactId,
+        long recipientId,
+        CancellationToken cancellationToken);
+
+    /// <summary>Проверяет наличие незавершённого intent, запрещающего автоматическую или повторную отправку.</summary>
+    /// <param name="jobId">Идентификатор задания.</param>
+    /// <param name="variantId">Идентификатор варианта.</param>
+    /// <param name="artifactId">Идентификатор final artifact.</param>
+    /// <param name="recipientId">Идентификатор получателя.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns><see langword="true" />, если результат предыдущей отправки неизвестен.</returns>
+    Task<bool> HasUncertainAsync(
         JobId jobId,
         VariantId variantId,
         ArtifactId artifactId,

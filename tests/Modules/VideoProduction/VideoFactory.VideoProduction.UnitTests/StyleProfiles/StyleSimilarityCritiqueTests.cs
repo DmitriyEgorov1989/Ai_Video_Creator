@@ -69,14 +69,73 @@ public sealed class StyleSimilarityCritiqueTests
         }
     }
 
+    [Fact]
+    public async Task UnknownAnalysisResultStopsWithoutPublishingReport()
+    {
+        string workspace = Path.Combine(Path.GetTempPath(), $"style-similarity-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(workspace);
+        try
+        {
+            StyleProfile profile = StyleProfileFixture.CreateV3();
+            ArtifactId referenceId = ArtifactId.New();
+            var store = new FakeArtifactStore(
+                new ArtifactRecord(referenceId, "style-profile-reference", "reference.mp4", new string('a', 64), 1, null, null, "test"),
+                new ArtifactRecord(CreateProfileArtifactId(profile), "style-profile", "profile.json", new string('b', 64), 1, null, referenceId, "test"));
+            string renderPath = Path.Combine(workspace, "render.mp4");
+            await File.WriteAllBytesAsync(renderPath, [1, 2, 3]);
+            string renderHash = Convert.ToHexStringLower(SHA256.HashData([1, 2, 3]));
+            var critique = new StyleSimilarityCritique(
+                new FakeAnalyzer(new ReferenceStyleStructureResult.UnknownResult(
+                    "analysis.mimic_unknown_result", "unknown")),
+                store,
+                workspace);
+
+            StyleSimilarityCritiqueResult result = await critique.EvaluateAndPublishAsync(
+                new StyleSimilarityCritiqueRequest(
+                    JobId.New(),
+                    VariantId.New(),
+                    profile,
+                    new ArtifactRecord(
+                        ArtifactId.New(), "render-output", "render.mp4", renderHash, 3, null, null, "test"),
+                    renderPath),
+                CancellationToken.None);
+
+            StyleSimilarityCritiqueResult.Failed failed = Assert.IsType<StyleSimilarityCritiqueResult.Failed>(result);
+            Assert.Equal("style_similarity.unknown_result", failed.ErrorCode);
+            Assert.DoesNotContain(store.Records, record => record.ArtifactType == "style-similarity");
+        }
+        finally
+        {
+            Directory.Delete(workspace, recursive: true);
+        }
+    }
+
     private static ArtifactId CreateProfileArtifactId(StyleProfile profile)
     {
         byte[] identity = Encoding.UTF8.GetBytes($"style-profile:{profile.Id}:{profile.RevisionId}");
         return new ArtifactId(new Guid(SHA256.HashData(identity).AsSpan(0, 16)));
     }
 
-    private sealed class FakeAnalyzer(ReferenceStyleAnalysis analysis, string renderHash) : IReferenceStyleStructureAnalyzer
+    private sealed class FakeAnalyzer : IReferenceStyleStructureAnalyzer
     {
+        private readonly ReferenceStyleStructureResult result;
+
+        public FakeAnalyzer(ReferenceStyleAnalysis analysis, string renderHash)
+            : this(new ReferenceStyleStructureResult.Succeeded(
+                analysis,
+                new ReferenceStyleStructureProvenance(
+                    "0.4.0",
+                    new string('c', 40),
+                    new string('d', 64),
+                    renderHash)))
+        {
+        }
+
+        public FakeAnalyzer(ReferenceStyleStructureResult result)
+        {
+            this.result = result;
+        }
+
         public int CallCount { get; private set; }
 
         public Task<ReferenceStyleStructureResult> AnalyzeAsync(
@@ -84,13 +143,7 @@ public sealed class StyleSimilarityCritiqueTests
             CancellationToken cancellationToken)
         {
             CallCount++;
-            return Task.FromResult<ReferenceStyleStructureResult>(new ReferenceStyleStructureResult.Succeeded(
-                analysis,
-                new ReferenceStyleStructureProvenance(
-                    "0.4.0",
-                    new string('c', 40),
-                    new string('d', 64),
-                    renderHash)));
+            return Task.FromResult(result);
         }
     }
 

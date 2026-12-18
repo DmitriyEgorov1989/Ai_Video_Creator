@@ -219,6 +219,33 @@ public sealed class RepeatDeliveryUseCaseTests
         Assert.Equal(0, artifacts.Calls);
     }
 
+    [Fact]
+    public async Task NewUpdateCannotBypassUncertainDeliveryIntent()
+    {
+        string path = Path.Combine(Path.GetTempPath(), $"repeat-delivery-{Guid.NewGuid():N}.mp4");
+        await File.WriteAllBytesAsync(path, [1, 2, 3]);
+        try
+        {
+            JobId jobId = JobId.New();
+            Delivery delivery = new();
+            RepeatDeliveryResult result = await new RepeatDeliveryUseCase(
+                new StateStore(CompletedJob(jobId)),
+                new ArtifactSource(path),
+                delivery,
+                new RequestStore(),
+                new ReceiptStore(hasUncertain: true))
+                .ExecuteAsync(new RepeatDeliveryCommand(jobId, 123456, 9002), CancellationToken.None);
+
+            RepeatDeliveryResult.Rejected rejected = Assert.IsType<RepeatDeliveryResult.Rejected>(result);
+            Assert.Equal("delivery.unknown_result", rejected.Code);
+            Assert.Equal(0, delivery.Calls);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
     private static JobCreationRecord CompletedJob(JobId jobId) => new(
         jobId, VariantId.New(),
         new JobRequest(ArtifactId.New(), "comment", ProductionMode.Fast, new ProductionSettings(null, true, false)),
@@ -307,17 +334,26 @@ public sealed class RepeatDeliveryUseCaseTests
         }
     }
 
-    private sealed class ReceiptStore : IDeliveryReceiptStore
+    private sealed class ReceiptStore(bool hasUncertain = false) : IDeliveryReceiptStore
     {
         public DeliveryReceipt? Receipt { get; private set; }
         public Task<DeliveryIntentStart> TryStartAsync(DeliveryIntent intent, CancellationToken cancellationToken) =>
             Task.FromResult<DeliveryIntentStart>(new DeliveryIntentStart.Started());
+
+        public Task<DeliveryIntentStart> TryStartRepeatAsync(DeliveryIntent intent, CancellationToken cancellationToken) =>
+            hasUncertain
+                ? Task.FromResult<DeliveryIntentStart>(new DeliveryIntentStart.DeliveryUncertain())
+                : Task.FromResult<DeliveryIntentStart>(new DeliveryIntentStart.Started());
 
         public Task CompleteAsync(DeliveryReceipt receipt, CancellationToken cancellationToken)
         {
             Receipt = receipt;
             return Task.CompletedTask;
         }
+
+        public Task<DeliveryReconciliationResult> ReconcileAsync(
+            DeliveryReconciliation reconciliation,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task AppendAsync(DeliveryReceipt receipt, CancellationToken cancellationToken)
         {
@@ -328,5 +364,8 @@ public sealed class RepeatDeliveryUseCaseTests
 
         public Task<bool> HasSucceededAsync(JobId jobId, VariantId variantId, ArtifactId artifactId, long recipientId, CancellationToken cancellationToken) =>
             Task.FromResult(false);
+
+        public Task<bool> HasUncertainAsync(JobId jobId, VariantId variantId, ArtifactId artifactId, long recipientId, CancellationToken cancellationToken) =>
+            Task.FromResult(hasUncertain);
     }
 }

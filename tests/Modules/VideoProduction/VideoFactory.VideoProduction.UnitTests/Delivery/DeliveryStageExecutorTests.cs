@@ -165,7 +165,7 @@ public sealed class DeliveryStageExecutorTests
             Delivery delivery = new();
             DeliveryStageExecutor executor = new(
                 new ArtifactSet([render, qa, final, manifest]), delivery,
-                new Receipts(new DeliveryIntentStart.Indeterminate()), root, 123);
+                new Receipts(new DeliveryIntentStart.DeliveryUncertain()), root, 123);
             JobCreationRecord job = new(
                 jobId, variantId,
                 new JobRequest(ArtifactId.New(), "comment", ProductionMode.Fast, new ProductionSettings(null, true, false)),
@@ -215,6 +215,9 @@ public sealed class DeliveryStageExecutorTests
             return Task.FromResult<DeliveryIntentStart>(new DeliveryIntentStart.Started());
         }
 
+        public Task<DeliveryIntentStart> TryStartRepeatAsync(DeliveryIntent intent, CancellationToken cancellationToken) =>
+            TryStartAsync(intent, cancellationToken);
+
         public Task CompleteAsync(DeliveryReceipt receipt, CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -222,6 +225,10 @@ public sealed class DeliveryStageExecutorTests
             if (index >= 0) Items[index] = receipt;
             return Task.CompletedTask;
         }
+
+        public Task<DeliveryReconciliationResult> ReconcileAsync(
+            DeliveryReconciliation reconciliation,
+            CancellationToken cancellationToken) => throw new NotSupportedException();
 
         public Task AppendAsync(DeliveryReceipt receipt, CancellationToken cancellationToken)
         {
@@ -235,6 +242,10 @@ public sealed class DeliveryStageExecutorTests
             VariantId variantId,
             ArtifactId artifactId,
             long recipientId,
+            CancellationToken cancellationToken) => Task.FromResult(false);
+
+        public Task<bool> HasUncertainAsync(
+            JobId jobId, VariantId variantId, ArtifactId artifactId, long recipientId,
             CancellationToken cancellationToken) => Task.FromResult(false);
     }
 

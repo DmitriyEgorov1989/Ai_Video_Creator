@@ -374,4 +374,10 @@ public sealed class MimicOptions
 
     /// <summary>Максимальная длительность эталона в секундах.</summary>
     public int MaxReferenceDurationSeconds { get; init; } = 1_800;
+
+    /// <summary>Максимальный размер рабочего каталога Mimic в байтах.</summary>
+    public long MaxWorkspaceBytes { get; init; } = 1_073_741_824;
+
+    /// <summary>Возраст stale временного каталога Mimic в часах.</summary>
+    public int StaleWorkingDirectoryHours { get; init; } = 24;
 }

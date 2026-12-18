@@ -1,5 +1,7 @@
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Identifiers;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace VideoFactory.VideoProduction.Application.StyleProfiles;
 
@@ -83,6 +85,107 @@ public abstract record ReferenceStyleStructureResult
     /// <param name="ErrorCode">Стабильный код остановки; <see langword="null" /> недопустим.</param>
     /// <param name="ErrorMessage">Диагностическое сообщение; <see langword="null" /> недопустим.</param>
     public sealed record Cancelled(string ErrorCode, string ErrorMessage) : ReferenceStyleStructureResult;
+
+    /// <summary>Представляет операцию, результат которой после прерывания нельзя безопасно определить или повторить.</summary>
+    /// <param name="ErrorCode">Стабильный код операционного состояния; <see langword="null" /> недопустим.</param>
+    /// <param name="ErrorMessage">Понятное описание необходимости ручного решения; <see langword="null" /> недопустимо.</param>
+    public sealed record UnknownResult(string ErrorCode, string ErrorMessage) : ReferenceStyleStructureResult;
+}
+
+/// <summary>Состояние устойчивой операции структурного анализа Mimic.</summary>
+public enum MimicAnalysisOperationStatus
+{
+    /// <summary>Намерение сохранено, но подтверждённый итог отсутствует.</summary>
+    Started,
+
+    /// <summary>Проверенный неизменяемый результат сохранён.</summary>
+    Succeeded
+}
+
+/// <summary>Описывает намерение выполнить единственный вызов Mimic.</summary>
+/// <param name="OperationKey">Стабильный lowercase SHA-256 ключ операции.</param>
+/// <param name="ReferenceSha256">Lowercase SHA-256 байтов эталона.</param>
+/// <param name="AnalyzerVersion">Закреплённая версия анализатора.</param>
+/// <param name="ContractVersion">Закреплённая версия owned-контракта результата.</param>
+/// <param name="ToolSchemaSha256">Lowercase SHA-256 закреплённой схемы инструмента.</param>
+public sealed record MimicAnalysisOperationIntent(
+    string OperationKey,
+    string ReferenceSha256,
+    string AnalyzerVersion,
+    string ContractVersion,
+    string ToolSchemaSha256);
+
+/// <summary>Описывает сохранённую операцию Mimic.</summary>
+/// <param name="Intent">Исходное неизменяемое намерение; <see langword="null" /> недопустимо.</param>
+/// <param name="Status">Текущее устойчивое состояние.</param>
+/// <param name="Result">Проверенный результат только для <c>Succeeded</c>; иначе <see langword="null" />.</param>
+public sealed record MimicAnalysisOperation(
+    MimicAnalysisOperationIntent Intent,
+    MimicAnalysisOperationStatus Status,
+    ReferenceStyleStructureResult.Succeeded? Result);
+
+/// <summary>Результат атомарного сохранения намерения Mimic.</summary>
+public abstract record BeginMimicAnalysisOperationResult
+{
+    private BeginMimicAnalysisOperationResult() { }
+
+    /// <summary>Новое намерение сохранено до внешнего вызова.</summary>
+    public sealed record Started : BeginMimicAnalysisOperationResult;
+
+    /// <summary>Операция с тем же ключом уже существует.</summary>
+    /// <param name="Operation">Существующая операция; <see langword="null" /> недопустима.</param>
+    public sealed record Existing(MimicAnalysisOperation Operation) : BeginMimicAnalysisOperationResult;
+}
+
+/// <summary>Хранит намерения и подтверждённые результаты вызовов Mimic.</summary>
+public interface IMimicAnalysisOperationStore
+{
+    /// <summary>Атомарно создаёт намерение либо возвращает ранее сохранённую операцию.</summary>
+    /// <param name="intent">Неизменяемые входы операции; <see langword="null" /> недопустимы.</param>
+    /// <param name="cancellationToken">Токен отмены операции хранения.</param>
+    /// <returns>Разрешение начать вызов либо существующая операция.</returns>
+    Task<BeginMimicAnalysisOperationResult> BeginAsync(
+        MimicAnalysisOperationIntent intent,
+        CancellationToken cancellationToken);
+
+    /// <summary>Неизменяемо завершает ранее начатую операцию проверенным результатом.</summary>
+    /// <param name="operationKey">Стабильный непустой ключ начатой операции.</param>
+    /// <param name="result">Проверенный успешный результат; <see langword="null" /> недопустим.</param>
+    /// <param name="cancellationToken">Токен отмены операции хранения.</param>
+    Task CompleteAsync(
+        string operationKey,
+        ReferenceStyleStructureResult.Succeeded result,
+        CancellationToken cancellationToken);
+
+    /// <summary>Удаляет незавершённое намерение после достоверно известного результата без внешнего side effect.</summary>
+    /// <param name="operationKey">Стабильный непустой ключ начатой операции.</param>
+    /// <param name="cancellationToken">Токен отмены операции хранения.</param>
+    Task AbandonAsync(string operationKey, CancellationToken cancellationToken);
+}
+
+/// <summary>Строит стабильную идентичность вызова из закреплённых входов.</summary>
+public static class MimicAnalysisOperationKey
+{
+    /// <summary>Создаёт lowercase SHA-256 ключ из эталона, версии анализатора и версий контрактов.</summary>
+    /// <param name="referenceSha256">Lowercase SHA-256 байтов эталона.</param>
+    /// <param name="analyzerVersion">Закреплённая версия анализатора.</param>
+    /// <param name="contractVersion">Закреплённая версия owned-контракта.</param>
+    /// <param name="toolSchemaSha256">Lowercase SHA-256 закреплённой схемы инструмента.</param>
+    /// <returns>Стабильный lowercase SHA-256 ключ операции.</returns>
+    public static string Create(
+        string referenceSha256,
+        string analyzerVersion,
+        string contractVersion,
+        string toolSchemaSha256)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(referenceSha256);
+        ArgumentException.ThrowIfNullOrWhiteSpace(analyzerVersion);
+        ArgumentException.ThrowIfNullOrWhiteSpace(contractVersion);
+        ArgumentException.ThrowIfNullOrWhiteSpace(toolSchemaSha256);
+        byte[] canonical = Encoding.UTF8.GetBytes(
+            $"mimic-analysis\n{referenceSha256}\n{analyzerVersion}\n{contractVersion}\n{toolSchemaSha256}");
+        return Convert.ToHexStringLower(SHA256.HashData(canonical));
+    }
 }
 
 /// <summary>Извлекает разрешённую структуру монтажного стиля без раскрытия MCP DTO.</summary>

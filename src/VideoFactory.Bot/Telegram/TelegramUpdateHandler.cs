@@ -803,7 +803,7 @@ public sealed class TelegramUpdateHandler : ITelegramCallbackHandler
             RepeatDeliveryResult.Rejected rejected when rejected.Code is "delivery.file_missing" or "delivery.final_missing" => "Готовый файл уже удалён и недоступен.",
             RepeatDeliveryResult.Rejected rejected when rejected.Code == "delivery.file_changed" => "Готовый файл изменён и не будет отправлен.",
             RepeatDeliveryResult.Rejected rejected when rejected.Code == "delivery.job_not_completed" => "Задание ещё не завершено.",
-            RepeatDeliveryResult.Rejected rejected when rejected.Code == "delivery.unknown_result" => "Предыдущая попытка доставки имеет неопределённый результат. Повторите команду с новым сообщением.",
+            RepeatDeliveryResult.Rejected rejected when rejected.Code == "delivery.unknown_result" => "Статус предыдущей доставки неясен: Telegram мог принять ролик. Повторная отправка заблокирована; требуется ручная проверка владельцем.",
             _ => "Не удалось повторно отправить ролик."
         };
         await responder.SendTextAsync(update.ChatId, message, cancellationToken);

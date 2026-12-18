@@ -147,6 +147,49 @@ public sealed class SqliteAcceptanceEvidenceSourceTests
     }
 
     [Fact]
+    public async Task SendingReceiptIsReportedAsDeliveryUncertain()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"acceptance-evidence-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            Fixture fixture = await CreateFixtureAsync(root);
+            await using (SqliteConnection connection = new($"Data Source={fixture.DatabasePath};Pooling=False"))
+            {
+                await connection.OpenAsync();
+                await using SqliteCommand command = connection.CreateCommand();
+                command.CommandText = """
+                    DELETE FROM delivery_receipts;
+                    INSERT INTO delivery_receipts (
+                        receipt_id, job_id, variant_id, artifact_id, recipient_id,
+                        status, receipt_format_version, created_at)
+                    SELECT $receipt, job_id, variant_id, artifact_id, 42, 'sending', 2, $now
+                    FROM artifacts
+                    WHERE job_id = $jobId AND artifact_type = 'final-mp4';
+                    """;
+                command.Parameters.AddWithValue("$receipt", Guid.NewGuid().ToString());
+                command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+                command.Parameters.AddWithValue("$jobId", fixture.JobId.ToString());
+                await command.ExecuteNonQueryAsync();
+            }
+
+            AcceptanceEvidenceReport report = await new AcceptanceEvidenceCollector(
+                new SqliteAcceptanceEvidenceSource(fixture.DatabasePath, root))
+                .CollectAsync(fixture.JobId, CancellationToken.None);
+
+            Assert.Equal(AcceptanceEvidenceOutcome.Failed, report.Outcome);
+            Assert.Equal(DeliveryEvidenceOutcome.DeliveryUncertain, report.DeliveryOutcome);
+            Assert.Contains(report.Checks, check => check.Code == "delivery.uncertain" && check.Passed);
+            Assert.Contains(report.Checks, check => check.Code == "delivery.confirmed" && !check.Passed);
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
     public async Task ModernRevisionCostMismatchMakesCostEvidenceIncomplete()
     {
         string root = Path.Combine(Path.GetTempPath(), $"acceptance-evidence-{Guid.NewGuid():N}");

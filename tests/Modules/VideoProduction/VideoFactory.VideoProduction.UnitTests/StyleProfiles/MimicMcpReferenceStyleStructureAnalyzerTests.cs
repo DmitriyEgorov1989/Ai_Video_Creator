@@ -223,6 +223,50 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
     }
 
     [Fact]
+    public async Task RemovesOnlyStaleMimicWorkingDirectories()
+    {
+        using var workspace = new TemporaryWorkspace();
+        string stale = Path.Combine(workspace.Path, "mimic-stale");
+        string recent = Path.Combine(workspace.Path, "mimic-recent");
+        Directory.CreateDirectory(stale);
+        Directory.CreateDirectory(recent);
+        File.WriteAllText(Path.Combine(stale, "partial.bin"), "partial");
+        Directory.SetLastWriteTimeUtc(stale, DateTime.UtcNow.AddHours(-2));
+        var factory = new FakeMimicMcpSessionFactory(new FakeMimicMcpSession(
+            [new MimicMcpTool("analyze_reference", "changed")]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(
+            ValidOptions(workspace.Path) with { StaleWorkingDirectoryAge = TimeSpan.FromHours(1) },
+            factory);
+
+        await sut.AnalyzeAsync(new ReferenceStyleStructureRequest(workspace.VideoPath), CancellationToken.None);
+
+        Assert.False(Directory.Exists(stale));
+        Assert.True(Directory.Exists(recent));
+    }
+
+    [Fact]
+    public async Task RejectsWorkspaceOverByteBudgetBeforeOpeningSession()
+    {
+        using var workspace = new TemporaryWorkspace();
+        string active = Path.Combine(workspace.Path, "mimic-active");
+        Directory.CreateDirectory(active);
+        await File.WriteAllBytesAsync(Path.Combine(active, "partial.bin"), new byte[16]);
+        var factory = new FakeMimicMcpSessionFactory(new FakeMimicMcpSession([]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(
+            ValidOptions(workspace.Path) with { MaxWorkspaceBytes = 8 },
+            factory);
+
+        ReferenceStyleStructureResult result = await sut.AnalyzeAsync(
+            new ReferenceStyleStructureRequest(workspace.VideoPath),
+            CancellationToken.None);
+
+        ReferenceStyleStructureResult.Failed failure =
+            Assert.IsType<ReferenceStyleStructureResult.Failed>(result);
+        Assert.Equal("analysis.mimic_workspace_budget_exceeded", failure.ErrorCode);
+        Assert.Equal(0, factory.CreateCount);
+    }
+
+    [Fact]
     public void CanonicalSchemaHashMatchesPinnedAlgorithm()
     {
         const string schema = """
@@ -232,6 +276,19 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
         Assert.Equal(
             "0b46af1a27846026c92ff9ed35570cedcd67cb6d0c14aa5176ecbb99ea526dd6",
             MimicSchemaHash.Compute(schema));
+    }
+
+    [Fact]
+    public void OperationKeyUsesEveryPinnedIdentityComponent()
+    {
+        string reference = new('a', 64);
+        string baseline = MimicAnalysisOperationKey.Create(reference, "0.4.0", "contract-v1", new string('b', 64));
+
+        Assert.Equal(baseline, MimicAnalysisOperationKey.Create(reference, "0.4.0", "contract-v1", new string('b', 64)));
+        Assert.NotEqual(baseline, MimicAnalysisOperationKey.Create(new string('c', 64), "0.4.0", "contract-v1", new string('b', 64)));
+        Assert.NotEqual(baseline, MimicAnalysisOperationKey.Create(reference, "0.4.1", "contract-v1", new string('b', 64)));
+        Assert.NotEqual(baseline, MimicAnalysisOperationKey.Create(reference, "0.4.0", "contract-v2", new string('b', 64)));
+        Assert.NotEqual(baseline, MimicAnalysisOperationKey.Create(reference, "0.4.0", "contract-v1", new string('d', 64)));
     }
 
     [Theory]
@@ -315,8 +372,8 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
             new ReferenceStyleStructureRequest(workspace.VideoPath),
             CancellationToken.None);
 
-        ReferenceStyleStructureResult.Cancelled timeout = Assert.IsType<ReferenceStyleStructureResult.Cancelled>(result);
-        Assert.Equal("analysis.mimic_timeout", timeout.ErrorCode);
+        ReferenceStyleStructureResult.UnknownResult timeout = Assert.IsType<ReferenceStyleStructureResult.UnknownResult>(result);
+        Assert.Equal("analysis.mimic_unknown_result", timeout.ErrorCode);
         Assert.Equal(1, session.CallCount);
         Assert.Equal(1, session.DisposeCount);
     }

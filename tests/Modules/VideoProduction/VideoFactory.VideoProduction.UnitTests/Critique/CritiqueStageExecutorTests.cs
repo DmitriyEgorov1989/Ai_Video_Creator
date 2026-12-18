@@ -56,12 +56,14 @@ public sealed class CritiqueStageExecutorTests
                 "test",
                 fixture.Plan.JobId,
                 fixture.Plan.VariantId);
+            var similarity = new FakeStyleSimilarityCritique(ArtifactId.New());
             CritiqueStageExecutor executor = new(
                 new FakePlanStore(revision),
                 new FakeArtifactStore(render),
                 new FakeObserver(),
                 root,
-                maxRemounts: 2);
+                maxRemounts: 2,
+                styleSimilarityCritique: similarity);
             JobCreationRecord job = new(
                 fixture.Plan.JobId,
                 fixture.Plan.VariantId,
@@ -82,6 +84,7 @@ public sealed class CritiqueStageExecutorTests
 
             Assert.Equal(StageExecutionKind.Completed, result.Kind);
             Assert.Equal(StageCompletionAction.Advance, result.CompletionAction);
+            Assert.Equal(0, similarity.CallCount);
         }
         finally
         {

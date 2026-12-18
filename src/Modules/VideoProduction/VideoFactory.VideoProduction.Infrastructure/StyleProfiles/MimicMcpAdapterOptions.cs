@@ -17,4 +17,11 @@ public sealed record MimicMcpAdapterOptions(
     TimeSpan ShutdownTimeout,
     int MaxOutputBytes,
     int MaxConcurrentSessions,
-    TimeSpan MaxReferenceDuration);
+    TimeSpan MaxReferenceDuration)
+{
+    /// <summary>Максимальный суммарный размер файлов в workspace Mimic в байтах.</summary>
+    public long MaxWorkspaceBytes { get; init; } = 1_073_741_824;
+
+    /// <summary>Возраст временного каталога <c>mimic-*</c>, после которого он считается stale и удаляется перед запуском.</summary>
+    public TimeSpan StaleWorkingDirectoryAge { get; init; } = TimeSpan.FromHours(24);
+}

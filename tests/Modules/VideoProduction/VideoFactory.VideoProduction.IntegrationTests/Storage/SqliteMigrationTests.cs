@@ -203,7 +203,7 @@ public sealed class SqliteMigrationTests
             await runner.InitializeAsync(CancellationToken.None);
 
             command.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
-            Assert.Equal(23L, (long)(await command.ExecuteScalarAsync())!);
+            Assert.Equal(24L, (long)(await command.ExecuteScalarAsync())!);
             command.CommandText = "SELECT comment FROM jobs WHERE job_id = 'existing-job';";
             Assert.Equal("keep", await command.ExecuteScalarAsync());
             command.CommandText = "SELECT relative_path FROM artifacts WHERE artifact_id = 'existing-artifact';";
@@ -528,13 +528,14 @@ public sealed class SqliteMigrationTests
                   Assert.Contains("style_profile_revisions", tables);
                   Assert.Contains("user_style_profile_selections", tables);
                   Assert.Contains("style_profile_intake_sessions", tables);
-                  Assert.Contains("style_profile_vision_attempts", tables);
-                  Assert.Contains("style_profile_vision_approvals", tables);
+                   Assert.Contains("style_profile_vision_attempts", tables);
+                   Assert.Contains("style_profile_vision_approvals", tables);
+                   Assert.Contains("mimic_analysis_operations", tables);
 
                 await using SqliteCommand journalCommand = connection.CreateCommand();
                 journalCommand.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
                 long migrationCount = (long)(await journalCommand.ExecuteScalarAsync())!;
-                 Assert.Equal(23, migrationCount);
+                 Assert.Equal(24, migrationCount);
 
                  await using SqliteCommand jobStyleColumnsCommand = connection.CreateCommand();
                  jobStyleColumnsCommand.CommandText = """

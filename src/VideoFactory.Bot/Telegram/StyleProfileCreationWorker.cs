@@ -16,6 +16,7 @@ public class StyleProfileCreationWorker : BackgroundService
     private readonly ILogger<StyleProfileCreationWorker> logger;
     private readonly TimeSpan pollingInterval;
     private readonly HashSet<(Guid SessionId, int Version)> announcedApprovals = [];
+    private readonly HashSet<Guid> announcedUnknownResults = [];
 
     /// <summary>Создаёт worker восстановления intake-сессий.</summary>
     /// <param name="store">Устойчивое хранилище intake; не <see langword="null"/>.</param>
@@ -191,6 +192,18 @@ public class StyleProfileCreationWorker : BackgroundService
                 await responder.SendTextAsync(
                     intake.TelegramChatId, "Не удалось создать шаблон. Попробуйте ещё раз.", cancellationToken);
                 break;
+            case CreateStyleProfileResult.UnknownResult unknown:
+                if (announcedUnknownResults.Add(intake.SessionId))
+                {
+                    logger.LogWarning(
+                        "Style profile creation requires reconciliation for {SessionId} {ProfileId} at {Stage}: {ErrorCode} {Diagnostic}",
+                        intake.SessionId, null, "Analysis", unknown.ErrorCode, unknown.ErrorMessage);
+                    await responder.SendTextAsync(
+                        intake.TelegramChatId,
+                        "Результат анализа шаблона неизвестен. Автоматический повтор остановлен; требуется ручная проверка.",
+                        cancellationToken);
+                }
+                break;
             case CreateStyleProfileResult.Cancelled cancelled:
                 RemoveAnnouncedApprovals(intake.SessionId);
                 logger.LogWarning(
@@ -205,6 +218,9 @@ public class StyleProfileCreationWorker : BackgroundService
     private static string Usd(decimal value) =>
         "$" + value.ToString("0.00##", CultureInfo.InvariantCulture);
 
-    private void RemoveAnnouncedApprovals(Guid sessionId) =>
+    private void RemoveAnnouncedApprovals(Guid sessionId)
+    {
         announcedApprovals.RemoveWhere(item => item.SessionId == sessionId);
+        announcedUnknownResults.Remove(sessionId);
+    }
 }

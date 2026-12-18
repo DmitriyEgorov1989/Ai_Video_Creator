@@ -1,0 +1,62 @@
+# Recovery and Fast flow regression: issue #93
+
+## Guarantees
+
+- Mimic analysis uses a stable SHA-256 operation key derived from the reference SHA-256,
+  pinned analyzer version, owned contract version, and pinned tool schema SHA-256.
+- SQLite migration 24 persists the operation intent before the external tool call. A timeout,
+  cancellation, or transport failure after the call starts becomes `UnknownResult`; recovery
+  does not call Mimic again. A known failure before the call releases the intent for a later
+  explicit attempt.
+- Successful analysis is immutable and reusable across intake sessions. Session artifacts are
+  still published atomically, and existing legacy session artifacts remain readable.
+- Mimic limits include `MaxWorkspaceBytes` in bytes and `StaleWorkingDirectoryHours` in hours.
+  Current temporary directories are removed in `finally`; stale `mimic-*` directories are
+  removed before a new session without following reparse points.
+- A Fast Job without a Style Profile bypasses Style Similarity and therefore does not invoke
+  the MCP analyzer. Its existing stage path remains unchanged.
+- Delivery persists `sending` before `SendVideo`. If Telegram may have accepted the upload but
+  completion was not persisted, recovery reports `DeliveryUncertain` and does not send again.
+  A new `/resend` update cannot bypass this barrier.
+- `IDeliveryReceiptStore.ReconcileAsync` is the owner-only reconciliation seam, exposed locally
+  through `delivery-reconcile`. Confirmation requires `RemoteMessageId`, SHA-256, and byte size
+  matching the final artifact; a confirmed absence of delivery releases the barrier for a
+  separate explicit `/resend` even when the Job ended as `Failed` at Delivery.
+- Acceptance Evidence V2 and Telegram diagnostics distinguish `Confirmed`, `Failed`, and
+  `DeliveryUncertain` without adding a new `JobStatus`.
+
+## Evidence
+
+- `StyleProfileInfrastructureAdaptersTests` covers stable operation recovery, successful reuse,
+  contextless Style Similarity recovery, known pre-call failure, and partial-output exclusion.
+- `MimicMcpReferenceStyleStructureAnalyzerTests` covers one-call timeout behavior, workspace
+  budget, stale cleanup, cancellation, and typed failures.
+- `DeliveryUncertainRecoveryTests` reproduces the crash window after accepted upload and before
+  receipt completion with real SQLite, then verifies that recovery performs no second send.
+- `SqliteDeliveryReceiptStoreTests` covers confirmed and failed manual reconciliation.
+- `RepeatDeliveryUseCaseTests.NewUpdateCannotBypassUncertainDeliveryIntent` covers a new Telegram
+  update after an uncertain primary delivery.
+- `CritiqueStageExecutorTests.RenderWithoutObjectiveDefectsAdvancesToVerification` uses a spy to
+  prove that Fast flow without a profile makes zero Style Similarity calls.
+- Telegram handler, worker, notification, allowlist, and callback tests cover safe user messages
+  and idempotent callback behavior.
+
+## Operational limits
+
+- An unresolved Mimic or delivery operation intentionally remains blocked until owner
+  reconciliation; there is no blind timeout retry.
+- Workspace size is checked before and after the MCP call. It does not interrupt a running tool
+  at the exact byte where the limit is crossed; the common deadline still bounds process time.
+- Concurrent requests with the same operation key may observe the conservative unknown-result
+  barrier while the first request is still active. This favors duplicate-side-effect prevention
+  over availability.
+
+Manual delivery reconciliation is local and is not exposed as a Telegram callback:
+
+```powershell
+dotnet run --project src/VideoFactory.Bot -- delivery-reconcile `
+  --receipt=<receipt-guid> --resolution=failed --reason="Owner checked the Telegram chat"
+```
+
+For `--resolution=confirmed`, also provide `--message=<remote-message-id>`,
+`--sha256=<uploaded-sha256>`, and `--size=<uploaded-size-bytes>`.

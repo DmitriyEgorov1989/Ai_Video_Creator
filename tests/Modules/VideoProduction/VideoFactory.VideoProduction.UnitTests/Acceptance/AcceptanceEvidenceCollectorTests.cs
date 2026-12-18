@@ -115,6 +115,28 @@ public sealed class AcceptanceEvidenceCollectorTests
         Assert.Contains(report.Checks, check => check.Code == "delivery.upload.sha256.matches" && !check.Passed);
     }
 
+    [Fact]
+    public async Task UncertainDeliveryIsOperationallyDistinctFromFailedAndConfirmed()
+    {
+        JobId jobId = JobId.New();
+        AcceptanceEvidenceSnapshot snapshot = ValidCompleted(jobId) with
+        {
+            DeliveryOutcome = DeliveryEvidenceOutcome.DeliveryUncertain,
+            DeliverySucceeded = false,
+            SuccessfulDeliveryCount = 0,
+            UploadedSha256 = null,
+            UploadedSizeBytes = null
+        };
+
+        AcceptanceEvidenceReport report = await new AcceptanceEvidenceCollector(new StubSource(snapshot))
+            .CollectAsync(jobId, CancellationToken.None);
+
+        Assert.Equal(AcceptanceEvidenceOutcome.Failed, report.Outcome);
+        Assert.Equal(DeliveryEvidenceOutcome.DeliveryUncertain, report.DeliveryOutcome);
+        Assert.Contains(report.Checks, check => check.Code == "delivery.uncertain" && check.Passed);
+        Assert.Contains(report.Checks, check => check.Code == "delivery.confirmed" && !check.Passed);
+    }
+
     private static AcceptanceEvidenceSnapshot ValidCompleted(JobId jobId)
     {
         string hash = new('a', 64);
@@ -143,6 +165,7 @@ public sealed class AcceptanceEvidenceCollectorTests
             FrameAssertionsPassed = true,
             AudioAssertionsPassed = true,
             DeliverySucceeded = true,
+            DeliveryOutcome = DeliveryEvidenceOutcome.Confirmed,
             SuccessfulDeliveryCount = 1,
             UploadedSha256 = hash,
             UploadedSizeBytes = 10,

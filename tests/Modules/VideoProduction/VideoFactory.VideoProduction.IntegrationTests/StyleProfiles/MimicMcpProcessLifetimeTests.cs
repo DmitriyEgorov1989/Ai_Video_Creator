@@ -38,9 +38,10 @@ public sealed class MimicMcpProcessLifetimeTests
                 new ReferenceStyleStructureRequest(videoPath),
                 CancellationToken.None);
 
-            Assert.Equal(
-                "analysis.mimic_timeout",
-                Assert.IsType<ReferenceStyleStructureResult.Cancelled>(result).ErrorCode);
+            Assert.True(
+                result is ReferenceStyleStructureResult.UnknownResult { ErrorCode: "analysis.mimic_unknown_result" }
+                    or ReferenceStyleStructureResult.Cancelled { ErrorCode: "analysis.mimic_timeout" },
+                $"Unexpected timeout result: {result}");
             string pidFile = Path.Combine(workspace, "mimic-process-pids.txt");
             Assert.True(File.Exists(pidFile), "Fake MCP server did not reach tools/list before the deadline.");
             int[] processIds = (await File.ReadAllLinesAsync(pidFile)).Select(int.Parse).ToArray();

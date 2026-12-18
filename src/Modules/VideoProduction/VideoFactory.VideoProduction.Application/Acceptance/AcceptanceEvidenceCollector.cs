@@ -23,6 +23,19 @@ public enum AcceptanceSourceMode
     MultiSource
 }
 
+/// <summary>Операционный результат доставки в acceptance evidence.</summary>
+public enum DeliveryEvidenceOutcome
+{
+    /// <summary>Доставка подтверждена согласованной receipt.</summary>
+    Confirmed,
+
+    /// <summary>Доставка подтверждённо не состоялась либо подтверждение отсутствует.</summary>
+    Failed,
+
+    /// <summary>Telegram мог принять видео, но надёжная receipt не была сохранена.</summary>
+    DeliveryUncertain
+}
+
 /// <summary>Безопасный результат одной проверки без пользовательских данных.</summary>
 /// <param name="Code">Стабильный машинный код проверки.</param>
 /// <param name="Passed">Признак успешной проверки.</param>
@@ -90,6 +103,8 @@ public sealed record AcceptanceEvidenceSnapshot
     public bool AudioAssertionsPassed { get; init; }
     /// <summary>Признак успешной доставки final artifact.</summary>
     public bool DeliverySucceeded { get; init; }
+    /// <summary>Операционный результат доставки, отдельный от статуса Job.</summary>
+    public DeliveryEvidenceOutcome DeliveryOutcome { get; init; } = DeliveryEvidenceOutcome.Failed;
     /// <summary>Количество подтверждённых доставок final artifact.</summary>
     public int SuccessfulDeliveryCount { get; init; }
     /// <summary>SHA-256 прочитанного upload-потока или <see langword="null"/>.</summary>
@@ -132,6 +147,7 @@ public sealed record AcceptanceEvidenceSnapshot
 /// <param name="SkillIds">Точный список skill IDs без payload решений.</param>
 /// <param name="SourceCount">Количество исходников.</param>
 /// <param name="SourceMode">Режим количества исходников.</param>
+/// <param name="DeliveryOutcome">Операционный результат доставки.</param>
 /// <param name="SuccessfulDeliveryCount">Количество подтверждённых доставок.</param>
 /// <param name="UploadedSha256">SHA-256 прочитанного upload-потока или <see langword="null"/>.</param>
 /// <param name="UploadedSizeBytes">Размер прочитанного upload-потока или <see langword="null"/>.</param>
@@ -151,6 +167,7 @@ public sealed record AcceptanceEvidenceReport(
     IReadOnlyList<string> SkillIds,
     int SourceCount,
     AcceptanceSourceMode SourceMode,
+    DeliveryEvidenceOutcome DeliveryOutcome,
     int SuccessfulDeliveryCount,
     string? UploadedSha256,
     long? UploadedSizeBytes,
@@ -216,6 +233,9 @@ public sealed class AcceptanceEvidenceCollector
         Add(checks, "media.full_decode.passed", snapshot.FullDecodePassed);
         Add(checks, "media.frame_assertions.passed", snapshot.FrameAssertionsPassed);
         Add(checks, "media.audio_assertions.passed", snapshot.AudioAssertionsPassed);
+        if (snapshot.DeliveryOutcome == DeliveryEvidenceOutcome.DeliveryUncertain)
+            Add(checks, "delivery.uncertain", true);
+        Add(checks, "delivery.confirmed", snapshot.DeliveryOutcome == DeliveryEvidenceOutcome.Confirmed);
         Add(checks, "delivery.succeeded", snapshot.DeliverySucceeded);
         Add(checks, "delivery.succeeded.exactly_one", snapshot.SuccessfulDeliveryCount == 1);
         AcceptanceArtifactEvidence? final = snapshot.Artifacts.LastOrDefault(a => a.ArtifactType == "final-mp4");
@@ -260,6 +280,6 @@ public sealed class AcceptanceEvidenceCollector
             2, snapshot.JobId, outcome, snapshot.VariantId, snapshot.ApprovedRevisionId,
             snapshot.PlanHash, snapshot.RecomputedPlanHash, snapshot.AuditHash, snapshot.RecomputedAuditHash,
             snapshot.SkillIds, snapshot.SourceCount, snapshot.SourceMode,
-            snapshot.SuccessfulDeliveryCount, snapshot.UploadedSha256, snapshot.UploadedSizeBytes,
+            snapshot.DeliveryOutcome, snapshot.SuccessfulDeliveryCount, snapshot.UploadedSha256, snapshot.UploadedSizeBytes,
             snapshot.ActualCostUsd, snapshot.Artifacts, checks);
 }

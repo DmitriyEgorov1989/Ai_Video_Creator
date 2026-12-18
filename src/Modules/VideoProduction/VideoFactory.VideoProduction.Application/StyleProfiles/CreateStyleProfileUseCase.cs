@@ -164,6 +164,11 @@ public abstract record CreateStyleProfileResult
     /// <param name="ErrorCode">Стабильный код отмены; <see langword="null" /> недопустим.</param>
     /// <param name="ErrorMessage">Безопасное диагностическое сообщение; <see langword="null" /> недопустимо.</param>
     public sealed record Cancelled(string ErrorCode, string ErrorMessage) : CreateStyleProfileResult;
+
+    /// <summary>Создание остановлено, потому что результат внешней операции нельзя безопасно определить или повторить.</summary>
+    /// <param name="ErrorCode">Стабильный код операционного состояния; <see langword="null" /> недопустим.</param>
+    /// <param name="ErrorMessage">Понятное описание необходимости ручного решения; <see langword="null" /> недопустимо.</param>
+    public sealed record UnknownResult(string ErrorCode, string ErrorMessage) : CreateStyleProfileResult;
 }
 
 /// <summary>Оркестрирует анализ, публикацию артефакта и активацию ревизии профиля.</summary>
@@ -232,6 +237,8 @@ public sealed class CreateStyleProfileUseCase
                 return new CreateStyleProfileResult.Failed(structureFailed.ErrorCode, structureFailed.ErrorMessage);
             if (structureResult is ReferenceStyleStructureResult.Cancelled structureCancelled)
                 return new CreateStyleProfileResult.Cancelled(structureCancelled.ErrorCode, structureCancelled.ErrorMessage);
+            if (structureResult is ReferenceStyleStructureResult.UnknownResult structureUnknown)
+                return new CreateStyleProfileResult.UnknownResult(structureUnknown.ErrorCode, structureUnknown.ErrorMessage);
             ReferenceStyleStructureResult.Succeeded structureSuccess =
                 (ReferenceStyleStructureResult.Succeeded)structureResult;
             if (!string.Equals(

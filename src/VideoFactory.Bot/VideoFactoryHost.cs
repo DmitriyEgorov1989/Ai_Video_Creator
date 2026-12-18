@@ -53,12 +53,31 @@ public static class VideoFactoryHost
         bool diagnosticMode = args is ["diagnose"];
         bool cleanupMode = args.Length > 0 && args[0] == "cleanup";
         bool acceptanceMode = args.Length > 0 && args[0] == "acceptance-evidence";
+        bool reconciliationMode = args.Length > 0 && args[0] == "delivery-reconcile";
         string[] acceptanceJobs = acceptanceMode ? args.Skip(1)
             .Where(argument => argument.StartsWith("--job=", StringComparison.Ordinal)).ToArray() : [];
         string[] acceptanceOutputs = acceptanceMode ? args.Skip(1)
             .Where(argument => argument.StartsWith("--output=", StringComparison.Ordinal)).ToArray() : [];
         string? acceptanceJob = acceptanceJobs.Length == 1 ? acceptanceJobs[0][6..] : null;
         string? acceptanceOutput = acceptanceOutputs.Length == 1 ? acceptanceOutputs[0][9..] : null;
+        string? reconciliationReceipt = reconciliationMode
+            ? args.Skip(1).SingleOrDefault(argument => argument.StartsWith("--receipt=", StringComparison.Ordinal))?[10..]
+            : null;
+        string? reconciliationResolution = reconciliationMode
+            ? args.Skip(1).SingleOrDefault(argument => argument.StartsWith("--resolution=", StringComparison.Ordinal))?[13..]
+            : null;
+        string? reconciliationMessage = reconciliationMode
+            ? args.Skip(1).SingleOrDefault(argument => argument.StartsWith("--message=", StringComparison.Ordinal))?[10..]
+            : null;
+        string? reconciliationSha256 = reconciliationMode
+            ? args.Skip(1).SingleOrDefault(argument => argument.StartsWith("--sha256=", StringComparison.Ordinal))?[9..]
+            : null;
+        string? reconciliationSize = reconciliationMode
+            ? args.Skip(1).SingleOrDefault(argument => argument.StartsWith("--size=", StringComparison.Ordinal))?[7..]
+            : null;
+        string? reconciliationReason = reconciliationMode
+            ? args.Skip(1).SingleOrDefault(argument => argument.StartsWith("--reason=", StringComparison.Ordinal))?[9..]
+            : null;
         if (acceptanceMode && (args.Skip(1).Any(argument =>
                 !(argument.StartsWith("--job=", StringComparison.Ordinal)
                   || argument.StartsWith("--output=", StringComparison.Ordinal)
@@ -69,15 +88,35 @@ public static class VideoFactoryHost
             Console.Error.WriteLine("Use 'acceptance-evidence --job=<guid> --output=<path>' followed by configuration switches.");
             return 2;
         }
+        bool confirmedReconciliation = string.Equals(reconciliationResolution, "confirmed", StringComparison.OrdinalIgnoreCase);
+        bool failedReconciliation = string.Equals(reconciliationResolution, "failed", StringComparison.OrdinalIgnoreCase);
+        if (reconciliationMode && (!Guid.TryParse(reconciliationReceipt, out _)
+            || (!confirmedReconciliation && !failedReconciliation)
+            || string.IsNullOrWhiteSpace(reconciliationReason)
+            || confirmedReconciliation && (string.IsNullOrWhiteSpace(reconciliationMessage)
+                || reconciliationSha256 is not { Length: 64 }
+                || !reconciliationSha256.All(Uri.IsHexDigit)
+                || !long.TryParse(reconciliationSize, out long parsedSize) || parsedSize <= 0)
+            || args.Skip(1).Any(argument => !(argument.StartsWith("--receipt=", StringComparison.Ordinal)
+                || argument.StartsWith("--resolution=", StringComparison.Ordinal)
+                || argument.StartsWith("--message=", StringComparison.Ordinal)
+                || argument.StartsWith("--sha256=", StringComparison.Ordinal)
+                || argument.StartsWith("--size=", StringComparison.Ordinal)
+                || argument.StartsWith("--reason=", StringComparison.Ordinal)
+                || argument.StartsWith("--", StringComparison.Ordinal) && argument.Contains(':') && argument.Contains('=')))))
+        {
+            Console.Error.WriteLine("Use 'delivery-reconcile --receipt=<guid> --resolution=confirmed|failed --reason=<text> [--message=<id> --sha256=<hash> --size=<bytes>]' followed by configuration switches.");
+            return 2;
+        }
         if (cleanupMode && args.Skip(1).Any(argument => argument != "--apply"
             && !(argument.StartsWith("--", StringComparison.Ordinal) && argument.Contains('='))))
         {
             Console.Error.WriteLine("Use 'cleanup [--apply]' followed by --Section:Key=value configuration switches.");
             return 2;
         }
-        if (!diagnosticMode && !acceptanceMode && (cleanupMode ? args.Skip(1) : args).Any(argument => !argument.StartsWith("-", StringComparison.Ordinal)))
+        if (!diagnosticMode && !acceptanceMode && !reconciliationMode && (cleanupMode ? args.Skip(1) : args).Any(argument => !argument.StartsWith("-", StringComparison.Ordinal)))
         {
-            Console.Error.WriteLine("Unknown command. Use 'diagnose', 'cleanup [--apply]', 'acceptance-evidence' or host configuration switches.");
+            Console.Error.WriteLine("Unknown command. Use 'diagnose', 'cleanup [--apply]', 'acceptance-evidence', 'delivery-reconcile' or host configuration switches.");
             return 2;
         }
 
@@ -85,6 +124,7 @@ public static class VideoFactoryHost
             : cleanupMode ? args.Skip(1).Where(arg => arg != "--apply").ToArray()
             : acceptanceMode ? args.Skip(1).Where(argument => !argument.StartsWith("--job=", StringComparison.Ordinal)
                 && !argument.StartsWith("--output=", StringComparison.Ordinal)).ToArray()
+            : reconciliationMode ? args.Skip(1).Where(argument => argument.Contains(':') && argument.Contains('=')).ToArray()
             : args;
         HostApplicationBuilder builder = Host.CreateApplicationBuilder(hostArgs);
         string? dotEnvPath = DotEnvLoader.Find(builder.Environment.ContentRootPath);
@@ -95,7 +135,7 @@ public static class VideoFactoryHost
         ConfigureLogging(builder);
         builder.Services.AddVideoFactoryConfiguration(
             builder.Configuration,
-            validateOnStart: !diagnosticMode && !cleanupMode && !acceptanceMode);
+            validateOnStart: !diagnosticMode && !cleanupMode && !acceptanceMode && !reconciliationMode);
         builder.Services.AddSingleton<IJobSignal, InMemoryJobSignal>();
         builder.Services.AddSingleton<IProcessRunner, SystemProcessRunner>();
         builder.Services.AddSingleton<IStorageBudget>(services =>
@@ -345,17 +385,22 @@ public static class VideoFactoryHost
                 TimeSpan.FromSeconds(configured.ShutdownTimeoutSeconds),
                 configured.MaxOutputBytes,
                 configured.MaxConcurrentSessions,
-                TimeSpan.FromSeconds(configured.MaxReferenceDurationSeconds))));
+                TimeSpan.FromSeconds(configured.MaxReferenceDurationSeconds))
+                {
+                    MaxWorkspaceBytes = configured.MaxWorkspaceBytes,
+                    StaleWorkingDirectoryAge = TimeSpan.FromHours(configured.StaleWorkingDirectoryHours)
+                }));
         });
         builder.Services.AddSingleton<IReferenceStyleStructureAnalyzer>(services =>
             new PersistedReferenceStyleStructureAnalyzer(
                 new NonOwningReferenceStyleAnalyzer(
                     services.GetRequiredService<MimicAnalyzerHolder>().Analyzer),
                 services.GetRequiredService<IArtifactStore>(),
+                new SqliteMimicAnalysisOperationStore(BuildConnectionString(services)),
                 BuildWorkspaceRoot(services)));
         builder.Services.AddSingleton<IStyleSimilarityCritique>(services =>
             new StyleSimilarityCritique(
-                services.GetRequiredService<MimicAnalyzerHolder>().Analyzer,
+                services.GetRequiredService<IReferenceStyleStructureAnalyzer>(),
                 services.GetRequiredService<IArtifactStore>(),
                 BuildWorkspaceRoot(services)));
         builder.Services.AddSingleton<CreateStyleProfileUseCase>();
@@ -642,6 +687,23 @@ public static class VideoFactoryHost
                 cancellationToken);
         }
 
+        if (reconciliationMode)
+        {
+            return await RunDeliveryReconciliationAsync(
+                host.Services,
+                new DeliveryReconciliation(
+                    Guid.Parse(reconciliationReceipt!),
+                    confirmedReconciliation
+                        ? DeliveryReconciliationResolution.Confirmed
+                        : DeliveryReconciliationResolution.Failed,
+                    reconciliationMessage,
+                    reconciliationSha256,
+                    long.TryParse(reconciliationSize, out long size) ? size : null,
+                    reconciliationReason!),
+                logger,
+                cancellationToken);
+        }
+
         if (cleanupMode)
         {
             try
@@ -812,6 +874,7 @@ public static class VideoFactoryHost
                 skillIds = report.SkillIds,
                 sourceCount = report.SourceCount,
                 sourceMode = report.SourceMode == AcceptanceSourceMode.SingleSource ? "single-source" : "multi-source",
+                deliveryOutcome = report.DeliveryOutcome.ToString(),
                 successfulDeliveryCount = report.SuccessfulDeliveryCount,
                 uploadedSha256 = report.UploadedSha256,
                 uploadedSizeBytes = report.UploadedSizeBytes,
@@ -890,5 +953,29 @@ public static class VideoFactoryHost
             ReferenceStyleStructureRequest request,
             CancellationToken cancellationToken) =>
             inner.AnalyzeAsync(request, cancellationToken);
+    }
+
+    private static async Task<int> RunDeliveryReconciliationAsync(
+        IServiceProvider services,
+        DeliveryReconciliation reconciliation,
+        ILogger logger,
+        CancellationToken cancellationToken)
+    {
+        string connectionString = BuildConnectionString(services);
+        var builder = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder(connectionString);
+        if (!File.Exists(builder.DataSource))
+        {
+            logger.LogError("Delivery reconciliation requires an existing migrated database.");
+            return 1;
+        }
+
+        DeliveryReconciliationResult result = await new SqliteDeliveryReceiptStore(connectionString)
+            .ReconcileAsync(reconciliation, cancellationToken);
+        logger.LogInformation(
+            "Delivery reconciliation completed for {ReceiptId} with {Result}",
+            reconciliation.ReceiptId,
+            result);
+        return result == DeliveryReconciliationResult.Reconciled ? 0
+            : result == DeliveryReconciliationResult.InvalidEvidence ? 2 : 1;
     }
 }

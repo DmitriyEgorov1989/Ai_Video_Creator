@@ -351,6 +351,14 @@ public sealed class SqliteMigrationRunner
                 cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
         }
 
+        if (!await IsAppliedAsync(connection, transaction, 24, cancellationToken))
+        {
+            await ExecuteAsync(connection, transaction, MimicAnalysisOperationSchemaSql, cancellationToken);
+            await ExecuteAsync(connection, transaction,
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (24, $appliedAt);",
+                cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
         await transaction.CommitAsync(cancellationToken);
         await ExecuteAsync(connection, transaction: null, "PRAGMA foreign_keys = ON;", cancellationToken);
     }
@@ -1019,5 +1027,21 @@ public sealed class SqliteMigrationRunner
         CREATE INDEX ix_style_profile_vision_approvals_snapshot
             ON style_profile_vision_approvals
               (session_id, estimated_cost_usd, accumulated_actual_cost_usd, limit_usd, status);
+        """;
+
+    private const string MimicAnalysisOperationSchemaSql = """
+        CREATE TABLE mimic_analysis_operations (
+            operation_key TEXT PRIMARY KEY,
+            reference_sha256 TEXT NOT NULL,
+            analyzer_version TEXT NOT NULL,
+            contract_version TEXT NOT NULL,
+            tool_schema_sha256 TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('started', 'succeeded')),
+            result_json TEXT NULL,
+            started_at TEXT NOT NULL,
+            completed_at TEXT NULL,
+            CHECK ((status = 'started' AND result_json IS NULL AND completed_at IS NULL)
+                OR (status = 'succeeded' AND result_json IS NOT NULL AND completed_at IS NOT NULL))
+        );
         """;
 }

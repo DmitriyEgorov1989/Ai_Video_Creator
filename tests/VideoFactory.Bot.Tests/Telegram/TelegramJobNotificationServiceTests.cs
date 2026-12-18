@@ -48,6 +48,30 @@ public sealed class TelegramJobNotificationServiceTests
         Assert.Equal("Не удалось обработать видео. Проверьте исходный файл и попробуйте ещё раз.", responder.Messages.Single());
     }
 
+    [Fact]
+    public async Task DeliveryUncertainFailureRequiresOwnerReconciliationInsteadOfRetry()
+    {
+        JobId jobId = JobId.New();
+        FakeResponder responder = new();
+        TelegramJobNotificationService service = new(
+            new TelegramOptions { AllowedUserId = 123456789 },
+            new FakeJobStateStore(CreateJob(jobId) with
+            {
+                Progress = JobProgress.Restore(JobStatus.Failed, ProductionStage.Delivery, ProductionMode.Fast, ProductionMode.Fast, null)
+            }),
+            responder);
+
+        JobEventRecord failed = Event(jobId, "job.failed", ProductionStage.Delivery) with
+        {
+            PayloadJson = "{\"errorCode\":\"delivery.unknown_result\"}"
+        };
+        await service.NotifyAsync(failed, CancellationToken.None);
+
+        Assert.Equal(
+            "Статус доставки неясен: Telegram мог принять ролик. Не отправляйте его повторно; требуется ручная проверка владельцем.",
+            responder.Messages.Single());
+    }
+
     private static JobCreationRecord CreateJob(JobId jobId) => new(
         jobId,
         VariantId.New(),

@@ -26,6 +26,7 @@ const validEvidence = {
   skillIds: ["multi-clip-director"],
   sourceCount: 1,
   sourceMode: "single-source",
+  deliveryOutcome: "Confirmed",
   successfulDeliveryCount: 1,
   uploadedSha256: hash,
   uploadedSizeBytes: 123,

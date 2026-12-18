@@ -290,6 +290,171 @@ public sealed class StyleProfileInfrastructureAdaptersTests
         }
     }
 
+    [Fact]
+    public async Task PersistedStructureAnalyzerDoesNotRepeatUnknownOperationAfterRestart()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            byte[] referenceBytes = "same-reference"u8.ToArray();
+            string referencePath = Path.Combine(root, "reference.mp4");
+            await File.WriteAllBytesAsync(referencePath, referenceBytes);
+            string referenceSha256 = Hash(referenceBytes);
+            RecordingArtifactStore artifacts = new();
+            PersistedReferenceStyleStructureAnalyzer first = new(
+                new UnknownStructureAnalyzer(),
+                artifacts,
+                new SqliteMimicAnalysisOperationStore(database.ConnectionString),
+                root);
+
+            ReferenceStyleStructureResult interrupted = await first.AnalyzeAsync(
+                new ReferenceStyleStructureRequest(
+                    referencePath, SessionId, ArtifactId.New(), referenceSha256),
+                CancellationToken.None);
+            PersistedReferenceStyleStructureAnalyzer restarted = new(
+                new ThrowingStructureAnalyzer(),
+                artifacts,
+                new SqliteMimicAnalysisOperationStore(database.ConnectionString),
+                root);
+            ReferenceStyleStructureResult recovered = await restarted.AnalyzeAsync(
+                new ReferenceStyleStructureRequest(
+                    referencePath, Guid.NewGuid(), ArtifactId.New(), referenceSha256),
+                CancellationToken.None);
+
+            Assert.IsType<ReferenceStyleStructureResult.UnknownResult>(interrupted);
+            ReferenceStyleStructureResult.UnknownResult unknown =
+                Assert.IsType<ReferenceStyleStructureResult.UnknownResult>(recovered);
+            Assert.Equal("analysis.mimic_unknown_result", unknown.ErrorCode);
+            Assert.Empty(artifacts.Registered);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PersistedStructureAnalyzerAllowsRetryAfterKnownPreCallFailure()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            byte[] referenceBytes = "retryable-reference"u8.ToArray();
+            string referencePath = Path.Combine(root, "reference.mp4");
+            await File.WriteAllBytesAsync(referencePath, referenceBytes);
+            ReferenceStyleStructureRequest request = new(
+                referencePath, SessionId, ArtifactId.New(), Hash(referenceBytes));
+            RecordingArtifactStore artifacts = new();
+            PersistedReferenceStyleStructureAnalyzer first = new(
+                new FailedStructureAnalyzer(), artifacts,
+                new SqliteMimicAnalysisOperationStore(database.ConnectionString), root);
+
+            Assert.IsType<ReferenceStyleStructureResult.Failed>(
+                await first.AnalyzeAsync(request, CancellationToken.None));
+            CountingStructureAnalyzer retryInner = new();
+            PersistedReferenceStyleStructureAnalyzer retry = new(
+                retryInner, artifacts,
+                new SqliteMimicAnalysisOperationStore(database.ConnectionString), root);
+
+            Assert.IsType<ReferenceStyleStructureResult.Succeeded>(
+                await retry.AnalyzeAsync(request, CancellationToken.None));
+            Assert.Equal(1, retryInner.CallCount);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PersistedStructureAnalyzerReusesSuccessfulOperationAcrossIntakeSessions()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            byte[] referenceBytes = "shared-reference"u8.ToArray();
+            string referencePath = Path.Combine(root, "reference.mp4");
+            await File.WriteAllBytesAsync(referencePath, referenceBytes);
+            string referenceSha256 = Hash(referenceBytes);
+            RecordingArtifactStore artifacts = new();
+            CountingStructureAnalyzer firstInner = new();
+            PersistedReferenceStyleStructureAnalyzer first = new(
+                firstInner,
+                artifacts,
+                new SqliteMimicAnalysisOperationStore(database.ConnectionString),
+                root);
+
+            Assert.IsType<ReferenceStyleStructureResult.Succeeded>(await first.AnalyzeAsync(
+                new ReferenceStyleStructureRequest(
+                    referencePath, SessionId, ArtifactId.New(), referenceSha256),
+                CancellationToken.None));
+            ArtifactRecord firstArtifact = Assert.Single(artifacts.Registered);
+            artifacts.Found = firstArtifact;
+            PersistedReferenceStyleStructureAnalyzer restarted = new(
+                new ThrowingStructureAnalyzer(),
+                artifacts,
+                new SqliteMimicAnalysisOperationStore(database.ConnectionString),
+                root);
+
+            ReferenceStyleStructureResult recovered = await restarted.AnalyzeAsync(
+                new ReferenceStyleStructureRequest(
+                    referencePath, Guid.NewGuid(), ArtifactId.New(), referenceSha256),
+                CancellationToken.None);
+
+            Assert.IsType<ReferenceStyleStructureResult.Succeeded>(recovered);
+            Assert.Equal(1, firstInner.CallCount);
+            Assert.Equal(2, artifacts.Registered.Count);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PersistedStructureAnalyzerDoesNotRepeatContextlessRenderAnalysisAfterTimeout()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            byte[] renderBytes = "render"u8.ToArray();
+            string renderPath = Path.Combine(root, "render.mp4");
+            await File.WriteAllBytesAsync(renderPath, renderBytes);
+            ReferenceStyleStructureRequest request = new(renderPath, ReferenceSha256: Hash(renderBytes));
+            RecordingArtifactStore artifacts = new();
+            PersistedReferenceStyleStructureAnalyzer first = new(
+                new UnknownStructureAnalyzer(),
+                artifacts,
+                new SqliteMimicAnalysisOperationStore(database.ConnectionString),
+                root);
+
+            Assert.IsType<ReferenceStyleStructureResult.UnknownResult>(
+                await first.AnalyzeAsync(request, CancellationToken.None));
+            PersistedReferenceStyleStructureAnalyzer restarted = new(
+                new ThrowingStructureAnalyzer(),
+                artifacts,
+                new SqliteMimicAnalysisOperationStore(database.ConnectionString),
+                root);
+
+            ReferenceStyleStructureResult recovered = await restarted.AnalyzeAsync(
+                request,
+                CancellationToken.None);
+
+            ReferenceStyleStructureResult.UnknownResult unknown =
+                Assert.IsType<ReferenceStyleStructureResult.UnknownResult>(recovered);
+            Assert.Equal("analysis.mimic_unknown_result", unknown.ErrorCode);
+            Assert.Empty(artifacts.Registered);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string CreateTemporaryDirectory()
     {
         string path = Path.Combine(Path.GetTempPath(), $"style-profile-adapters-{Guid.NewGuid():N}");
@@ -383,6 +548,26 @@ public sealed class StyleProfileInfrastructureAdaptersTests
             ReferenceStyleStructureRequest request,
             CancellationToken cancellationToken) =>
             throw new InvalidOperationException("Mimic must not be called when a valid artifact exists.");
+    }
+
+    private sealed class UnknownStructureAnalyzer : IReferenceStyleStructureAnalyzer
+    {
+        public Task<ReferenceStyleStructureResult> AnalyzeAsync(
+            ReferenceStyleStructureRequest request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult<ReferenceStyleStructureResult>(new ReferenceStyleStructureResult.UnknownResult(
+                "analysis.mimic_unknown_result",
+                "Mimic result is unknown after timeout."));
+    }
+
+    private sealed class FailedStructureAnalyzer : IReferenceStyleStructureAnalyzer
+    {
+        public Task<ReferenceStyleStructureResult> AnalyzeAsync(
+            ReferenceStyleStructureRequest request,
+            CancellationToken cancellationToken) =>
+            Task.FromResult<ReferenceStyleStructureResult>(new ReferenceStyleStructureResult.Failed(
+                "analysis.mimic_path_invalid",
+                "Mimic was not called."));
     }
 
     private sealed class IntakeStore(StyleProfileIntakeSession intake) : IStyleProfileStore

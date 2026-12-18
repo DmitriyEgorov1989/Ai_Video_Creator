@@ -88,6 +88,7 @@ public sealed class RepeatDeliveryUseCase
     private readonly IRepeatDeliveryArtifactSource artifactSource;
     private readonly IVideoDelivery delivery;
     private readonly IRepeatDeliveryRequestStore requestStore;
+    private readonly IDeliveryReceiptStore receiptStore;
 
     /// <summary>Создаёт use case повторной доставки.</summary>
     public RepeatDeliveryUseCase(
@@ -101,7 +102,7 @@ public sealed class RepeatDeliveryUseCase
         this.artifactSource = artifactSource ?? throw new ArgumentNullException(nameof(artifactSource));
         this.delivery = delivery ?? throw new ArgumentNullException(nameof(delivery));
         this.requestStore = requestStore ?? throw new ArgumentNullException(nameof(requestStore));
-        ArgumentNullException.ThrowIfNull(receiptStore);
+        this.receiptStore = receiptStore ?? throw new ArgumentNullException(nameof(receiptStore));
     }
 
     /// <summary>Повторно отправляет MP4, не изменяя состояние Job.</summary>
@@ -125,7 +126,8 @@ public sealed class RepeatDeliveryUseCase
             return new RepeatDeliveryResult.Rejected("delivery.forbidden", "The requested job is not owned by this user.");
         }
 
-        if (job.Progress.Status != JobStatus.Completed)
+        if (job.Progress.Status != JobStatus.Completed
+            && !(job.Progress.Status == JobStatus.Failed && job.Progress.Stage == ProductionStage.Delivery))
         {
             return new RepeatDeliveryResult.Rejected("delivery.job_not_completed", "The requested job is not completed yet.");
         }
@@ -168,6 +170,14 @@ public sealed class RepeatDeliveryUseCase
                 "delivery.artifact_unavailable", "The verified video is unavailable for delivery.");
         }
 
+        if (await receiptStore.HasUncertainAsync(
+                job.JobId, job.VariantId, artifact.ArtifactId, command.TelegramUserId, cancellationToken))
+        {
+            return new RepeatDeliveryResult.Rejected(
+                "delivery.unknown_result",
+                "A previous delivery attempt has an unknown result and requires owner reconciliation.");
+        }
+
         RepeatDeliveryRequestStart start = await requestStore.TryStartAsync(command, cancellationToken);
         if (start is RepeatDeliveryRequestStart.AlreadyProcessed previous)
         {
@@ -179,6 +189,17 @@ public sealed class RepeatDeliveryUseCase
             return new RepeatDeliveryResult.Rejected("delivery.unknown_result", "The previous delivery attempt has an unknown result.");
         }
 
+
+        DeliveryIntent intent = new(
+            Guid.NewGuid(), job.JobId, job.VariantId, artifact.ArtifactId, command.TelegramUserId,
+            expectedSha256, expectedSizeBytes);
+        DeliveryIntentStart deliveryStart = await receiptStore.TryStartRepeatAsync(intent, cancellationToken);
+        if (deliveryStart is DeliveryIntentStart.DeliveryUncertain)
+        {
+            return new RepeatDeliveryResult.Rejected(
+                "delivery.unknown_result", "A delivery attempt has an unknown result and requires owner reconciliation.");
+        }
+
         VideoDeliveryResult deliveryResult = await delivery.SendAsync(
             new VideoDeliveryRequest(job.JobId, job.VariantId, artifact.FilePath, "Готовый ролик", command.TelegramUserId),
             cancellationToken);
@@ -186,7 +207,7 @@ public sealed class RepeatDeliveryUseCase
             && string.Equals(deliveryResult.UploadedSha256, expectedSha256, StringComparison.OrdinalIgnoreCase)
             && deliveryResult.UploadedSizeBytes == expectedSizeBytes;
         DeliveryReceipt receipt = new(
-            Guid.NewGuid(),
+            intent.ReceiptId,
             job.JobId,
             job.VariantId,
             artifact.ArtifactId,
@@ -200,6 +221,7 @@ public sealed class RepeatDeliveryUseCase
             deliveryResult.UploadedSha256,
             deliveryResult.UploadedSizeBytes);
         using CancellationTokenSource persistenceCts = new(TimeSpan.FromSeconds(5));
+        await receiptStore.CompleteAsync(receipt, persistenceCts.Token);
         await requestStore.CompleteAsync(command.TelegramUpdateId, receipt, persistenceCts.Token);
 
         return uploadMatches

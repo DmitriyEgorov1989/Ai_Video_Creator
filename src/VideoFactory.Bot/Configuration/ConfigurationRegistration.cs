@@ -175,7 +175,9 @@ public static class ConfigurationRegistration
             .Validate(options => options.ShutdownTimeoutSeconds > 0
                 && options.MaxOutputBytes > 0
                 && options.MaxConcurrentSessions > 0
-                && options.MaxReferenceDurationSeconds > 0,
+                && options.MaxReferenceDurationSeconds > 0
+                && options.MaxWorkspaceBytes > 0
+                && options.StaleWorkingDirectoryHours > 0,
                 "Mimic limits must be greater than zero.");
 
         OptionsBuilder<CriticOptions> critic = services.AddOptions<CriticOptions>()

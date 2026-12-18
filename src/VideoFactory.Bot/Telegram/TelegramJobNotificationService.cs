@@ -95,7 +95,9 @@ public sealed class TelegramJobNotificationService
         };
 
     private static string CreateFailureMessage(JobEventRecord eventRecord) =>
-        eventRecord.PayloadJson?.Contains("media.unsupported", StringComparison.Ordinal) == true
+        eventRecord.PayloadJson?.Contains("delivery.unknown_result", StringComparison.Ordinal) == true
+            ? "Статус доставки неясен: Telegram мог принять ролик. Не отправляйте его повторно; требуется ручная проверка владельцем."
+            : eventRecord.PayloadJson?.Contains("media.unsupported", StringComparison.Ordinal) == true
             || eventRecord.PayloadJson?.Contains("media.corrupt", StringComparison.Ordinal) == true
             ? "Не удалось обработать видео: файл повреждён или его формат не поддерживается."
             : "Не удалось обработать видео. Проверьте исходный файл и попробуйте ещё раз.";

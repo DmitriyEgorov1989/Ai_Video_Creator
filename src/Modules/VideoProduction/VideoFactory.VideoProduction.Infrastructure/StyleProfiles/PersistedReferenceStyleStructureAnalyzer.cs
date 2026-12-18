@@ -13,6 +13,7 @@ public sealed class PersistedReferenceStyleStructureAnalyzer : IReferenceStyleSt
 {
     private const string ArtifactType = "style-profile-mimic-analysis";
     private const string ToolVersion = "style-profile-mimic-analysis-v1";
+    private const string ContractVersion = "reference-style-structure-v1";
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow
@@ -21,6 +22,7 @@ public sealed class PersistedReferenceStyleStructureAnalyzer : IReferenceStyleSt
     private readonly IReferenceStyleStructureAnalyzer inner;
     private readonly IArtifactStore artifactStore;
     private readonly string workspaceRoot;
+    private readonly IMimicAnalysisOperationStore? operationStore;
 
     /// <summary>Создаёт persisted decorator структурного анализатора.</summary>
     /// <param name="inner">Mimic analyzer; <see langword="null" /> недопустим.</param>
@@ -30,9 +32,24 @@ public sealed class PersistedReferenceStyleStructureAnalyzer : IReferenceStyleSt
         IReferenceStyleStructureAnalyzer inner,
         IArtifactStore artifactStore,
         string workspaceRoot)
+        : this(inner, artifactStore, operationStore: null, workspaceRoot)
+    {
+    }
+
+    /// <summary>Создаёт persisted decorator с устойчивым барьером повторного вызова Mimic.</summary>
+    /// <param name="inner">Mimic analyzer; <see langword="null" /> недопустим.</param>
+    /// <param name="artifactStore">Хранилище immutable artifacts; <see langword="null" /> недопустимо.</param>
+    /// <param name="operationStore">Устойчивое хранилище intent/result или <see langword="null" /> только для legacy-вызова без recovery barrier.</param>
+    /// <param name="workspaceRoot">Существующий доверенный корень workspace; пустое значение недопустимо.</param>
+    public PersistedReferenceStyleStructureAnalyzer(
+        IReferenceStyleStructureAnalyzer inner,
+        IArtifactStore artifactStore,
+        IMimicAnalysisOperationStore? operationStore,
+        string workspaceRoot)
     {
         this.inner = inner ?? throw new ArgumentNullException(nameof(inner));
         this.artifactStore = artifactStore ?? throw new ArgumentNullException(nameof(artifactStore));
+        this.operationStore = operationStore;
         if (string.IsNullOrWhiteSpace(workspaceRoot))
             throw new ArgumentException("Workspace root cannot be empty.", nameof(workspaceRoot));
         this.workspaceRoot = Path.GetFullPath(workspaceRoot);
@@ -44,33 +61,94 @@ public sealed class PersistedReferenceStyleStructureAnalyzer : IReferenceStyleSt
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.SessionId == Guid.Empty || request.ReferenceArtifactId.IsEmpty || !IsSha256(request.ReferenceSha256))
+        bool hasSession = request.SessionId != Guid.Empty;
+        bool hasReferenceArtifact = !request.ReferenceArtifactId.IsEmpty;
+        bool hasArtifactContext = hasSession && hasReferenceArtifact;
+        bool hasPartialArtifactContext = hasSession != hasReferenceArtifact;
+        if (hasPartialArtifactContext || !IsSha256(request.ReferenceSha256))
         {
             return Failure(
                 "analysis.mimic_artifact_context_invalid",
-                "Persisted Mimic analysis requires session, reference artifact, and reference SHA-256.");
+                "Persisted Mimic analysis requires SHA-256 and either both session and reference artifact or neither.");
         }
 
-        ArtifactId artifactId = CreateArtifactId(request);
-        string relativePath = $"style-profiles/intake/{request.SessionId:N}/mimic-analysis.json";
-        string finalPath;
+        ArtifactId artifactId = hasArtifactContext ? CreateArtifactId(request) : default;
+        string? relativePath = hasArtifactContext
+            ? $"style-profiles/intake/{request.SessionId:N}/mimic-analysis.json"
+            : null;
+        string? finalPath = null;
         try
         {
-            finalPath = Storage.SafeFileTree.Resolve(workspaceRoot, relativePath);
-            ArtifactRecord? existing = await artifactStore.GetAsync(artifactId, cancellationToken);
-            if (existing is not null)
-                return await LoadExistingAsync(existing, request, finalPath, relativePath, cancellationToken);
+            if (hasArtifactContext)
+            {
+                finalPath = Storage.SafeFileTree.Resolve(workspaceRoot, relativePath!);
+                ArtifactRecord? existing = await artifactStore.GetAsync(artifactId, cancellationToken);
+                if (existing is not null)
+                    return await LoadExistingAsync(existing, request, finalPath, relativePath!, cancellationToken);
+            }
+
+            string operationKey = MimicAnalysisOperationKey.Create(
+                request.ReferenceSha256!,
+                MimicMcpReferenceStyleStructureAnalyzer.ExpectedServerVersion,
+                ContractVersion,
+                MimicMcpReferenceStyleStructureAnalyzer.ExpectedSchemaSha256);
+            if (operationStore is not null)
+            {
+                MimicAnalysisOperationIntent intent = new(
+                    operationKey,
+                    request.ReferenceSha256!,
+                    MimicMcpReferenceStyleStructureAnalyzer.ExpectedServerVersion,
+                    ContractVersion,
+                    MimicMcpReferenceStyleStructureAnalyzer.ExpectedSchemaSha256);
+                BeginMimicAnalysisOperationResult begin = await operationStore.BeginAsync(intent, cancellationToken);
+                if (begin is BeginMimicAnalysisOperationResult.Existing existingOperation)
+                {
+                    if (existingOperation.Operation.Status == MimicAnalysisOperationStatus.Succeeded
+                        && existingOperation.Operation.Result is not null)
+                    {
+                        if (!MatchesPinnedOperationResult(
+                                existingOperation.Operation.Result, request.ReferenceSha256!))
+                            return Failure(
+                                "analysis.mimic_operation_invalid",
+                                "Persisted Mimic operation result failed pinned provenance validation.");
+                        return hasArtifactContext
+                            ? await PublishAsync(
+                                artifactId, relativePath!, finalPath!, request,
+                                existingOperation.Operation.Result, cancellationToken)
+                            : existingOperation.Operation.Result;
+                    }
+                    return new ReferenceStyleStructureResult.UnknownResult(
+                        "analysis.mimic_unknown_result",
+                        "A previous Mimic call may have completed, so it will not be repeated automatically.");
+                }
+            }
 
             ReferenceStyleStructureResult analyzed = await inner.AnalyzeAsync(request, cancellationToken);
             if (analyzed is not ReferenceStyleStructureResult.Succeeded succeeded)
+            {
+                if (operationStore is not null
+                    && analyzed is ReferenceStyleStructureResult.Failed or ReferenceStyleStructureResult.Cancelled)
+                {
+                    using CancellationTokenSource persistenceCts = new(TimeSpan.FromSeconds(5));
+                    await operationStore.AbandonAsync(operationKey, persistenceCts.Token);
+                }
                 return analyzed;
+            }
             if (!string.Equals(succeeded.Provenance.ReferenceSha256, request.ReferenceSha256, StringComparison.Ordinal))
                 return Failure("analysis.mimic_reference_hash_mismatch", "Mimic analyzed bytes that do not match the verified reference.");
             if (!MimicMcpReferenceStyleStructureAnalyzer.IsPinnedProvenance(succeeded.Provenance))
                 return Failure("analysis.mimic_artifact_version_mismatch", "Mimic analysis provenance does not match the pinned runtime.");
 
-            return await PublishAsync(
-                artifactId, relativePath, finalPath, request, succeeded, cancellationToken);
+            if (operationStore is not null)
+            {
+                using CancellationTokenSource persistenceCts = new(TimeSpan.FromSeconds(5));
+                await operationStore.CompleteAsync(operationKey, succeeded, persistenceCts.Token);
+            }
+
+            return hasArtifactContext
+                ? await PublishAsync(
+                    artifactId, relativePath!, finalPath!, request, succeeded, cancellationToken)
+                : succeeded;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -238,6 +316,14 @@ public sealed class PersistedReferenceStyleStructureAnalyzer : IReferenceStyleSt
     private static bool IsSha256(string? value) =>
         value is { Length: 64 }
         && value.All(character => character is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
+
+    private static bool MatchesPinnedOperationResult(
+        ReferenceStyleStructureResult.Succeeded result,
+        string referenceSha256) =>
+        result.Analysis is not null
+        && result.Provenance is not null
+        && string.Equals(result.Provenance.ReferenceSha256, referenceSha256, StringComparison.Ordinal)
+        && MimicMcpReferenceStyleStructureAnalyzer.IsPinnedProvenance(result.Provenance);
 
     private static ReferenceStyleStructureResult.Failed Failure(string code, string message) => new(code, message);
 

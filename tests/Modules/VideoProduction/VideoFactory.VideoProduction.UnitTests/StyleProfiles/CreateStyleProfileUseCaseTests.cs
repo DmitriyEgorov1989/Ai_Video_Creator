@@ -109,6 +109,31 @@ public sealed class CreateStyleProfileUseCaseTests
         Assert.Equal(0, store.PublishCallCount);
     }
 
+    [Fact]
+    public async Task UnknownStructureResultStopsWithoutCallingPaidAnalysis()
+    {
+        List<string> calls = [];
+        RecordingStore store = new(calls);
+        RecordingVisionProvider visionProvider = new(calls);
+        CreateStyleProfileUseCase useCase = CreateUseCase(
+            calls,
+            store,
+            new StyleProfileArtifactPublicationResult.Published(ArtifactId.New()),
+            new UnknownStructureAnalyzer(calls),
+            visionProvider);
+
+        CreateStyleProfileResult result = await useCase.ExecuteAsync(
+            new CreateStyleProfileCommand(SessionId, UserId),
+            CancellationToken.None);
+
+        CreateStyleProfileResult.UnknownResult unknown =
+            Assert.IsType<CreateStyleProfileResult.UnknownResult>(result);
+        Assert.Equal("analysis.mimic_unknown_result", unknown.ErrorCode);
+        Assert.Equal(["mimic"], calls);
+        Assert.Equal(0, visionProvider.AnalyzeCallCount);
+        Assert.Equal(0, store.PublishCallCount);
+    }
+
     private static CreateStyleProfileUseCase CreateUseCase(
         List<string> calls,
         RecordingStore store,
@@ -239,6 +264,19 @@ public sealed class CreateStyleProfileUseCaseTests
             return Task.FromResult<ReferenceStyleStructureResult>(new ReferenceStyleStructureResult.Failed(
                 "analysis.mimic_output_invalid",
                 "invalid measured timeline"));
+        }
+    }
+
+    private sealed class UnknownStructureAnalyzer(List<string> calls) : IReferenceStyleStructureAnalyzer
+    {
+        public Task<ReferenceStyleStructureResult> AnalyzeAsync(
+            ReferenceStyleStructureRequest request,
+            CancellationToken cancellationToken)
+        {
+            calls.Add("mimic");
+            return Task.FromResult<ReferenceStyleStructureResult>(new ReferenceStyleStructureResult.UnknownResult(
+                "analysis.mimic_unknown_result",
+                "Manual reconciliation is required."));
         }
     }
 

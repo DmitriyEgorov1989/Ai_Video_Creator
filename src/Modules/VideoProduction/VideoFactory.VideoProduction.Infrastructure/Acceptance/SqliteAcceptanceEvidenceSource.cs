@@ -91,7 +91,7 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
                 && artifact.StoredSha256 == reference.Sha256 && artifact.StoredSizeBytes == reference.SizeBytes);
             string? finalId = ReadReference(manifest, "final")?.ArtifactId;
             DeliveryFacts delivery = finalId is null
-                ? new(0, null, null)
+                ? new(0, 0, null, null)
                 : await ReadDeliveryFactsAsync(
                     connection, transaction, jobId, job.ActiveVariantId, finalId, cancellationToken);
             decimal? actualCostUsd = await ReadActualCostAsync(
@@ -139,6 +139,11 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
                 FrameAssertionsPassed = frameAssertionsPassed,
                 AudioAssertionsPassed = qa.AudioAssertionsPassed,
                 DeliverySucceeded = delivery.SuccessfulCount > 0,
+                DeliveryOutcome = delivery.UncertainCount > 0
+                    ? DeliveryEvidenceOutcome.DeliveryUncertain
+                    : delivery.SuccessfulCount > 0
+                        ? DeliveryEvidenceOutcome.Confirmed
+                        : DeliveryEvidenceOutcome.Failed,
                 SuccessfulDeliveryCount = delivery.SuccessfulCount,
                 UploadedSha256 = delivery.UploadedSha256,
                 UploadedSizeBytes = delivery.UploadedSizeBytes,
@@ -286,16 +291,18 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
         string artifactId, CancellationToken token)
     {
         await using SqliteCommand command = Command(connection, transaction, """
-            SELECT r.uploaded_sha256, r.uploaded_size_bytes
+            SELECT r.status, r.uploaded_sha256, r.uploaded_size_bytes,
+                   CASE WHEN r.status = 'succeeded'
+                     AND r.receipt_format_version = 2
+                     AND length(r.uploaded_sha256) = 64
+                     AND r.uploaded_sha256 NOT GLOB '*[^0-9A-Fa-f]*'
+                     AND lower(r.uploaded_sha256) = lower(a.sha256)
+                     AND r.uploaded_size_bytes = a.size_bytes
+                   THEN 1 ELSE 0 END
             FROM delivery_receipts r
             INNER JOIN artifacts a ON a.artifact_id = r.artifact_id
             WHERE r.job_id = $jobId AND r.variant_id = $variantId
-              AND r.artifact_id = $artifactId AND r.status = 'succeeded'
-              AND r.receipt_format_version = 2
-              AND length(r.uploaded_sha256) = 64
-              AND r.uploaded_sha256 NOT GLOB '*[^0-9A-Fa-f]*'
-              AND lower(r.uploaded_sha256) = lower(a.sha256)
-              AND r.uploaded_size_bytes = a.size_bytes
+              AND r.artifact_id = $artifactId
             ORDER BY r.created_at, r.receipt_id;
             """);
         command.Parameters.AddWithValue("$jobId", jobId.ToString());
@@ -303,15 +310,18 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
         command.Parameters.AddWithValue("$artifactId", artifactId);
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(token);
         int count = 0;
+        int uncertainCount = 0;
         string? uploadedSha256 = null;
         long? uploadedSizeBytes = null;
         while (await reader.ReadAsync(token))
         {
+            if (reader.GetString(0) == "sending") uncertainCount++;
+            if (reader.GetInt32(3) != 1) continue;
             count++;
-            uploadedSha256 = NullString(reader, 0);
-            uploadedSizeBytes = reader.IsDBNull(1) ? null : reader.GetInt64(1);
+            uploadedSha256 = NullString(reader, 1);
+            uploadedSizeBytes = reader.IsDBNull(2) ? null : reader.GetInt64(2);
         }
-        return new(count, count == 1 ? uploadedSha256 : null, count == 1 ? uploadedSizeBytes : null);
+        return new(count, uncertainCount, count == 1 ? uploadedSha256 : null, count == 1 ? uploadedSizeBytes : null);
     }
 
     private static async Task<decimal?> ReadActualCostAsync(
@@ -670,7 +680,11 @@ public sealed class SqliteAcceptanceEvidenceSource : IAcceptanceEvidenceSource
         string? StyleReferenceArtifactId,
         string? StyleReferenceSha256);
     private sealed record SourceFacts(int Count, bool OrderValid);
-    private sealed record DeliveryFacts(int SuccessfulCount, string? UploadedSha256, long? UploadedSizeBytes);
+    private sealed record DeliveryFacts(
+        int SuccessfulCount,
+        int UncertainCount,
+        string? UploadedSha256,
+        long? UploadedSizeBytes);
     private sealed record QaFacts(bool Passed, bool ProbePassed, bool FullDecodePassed, bool AudioAssertionsPassed);
     private sealed record PlanRow(
         string RevisionId,

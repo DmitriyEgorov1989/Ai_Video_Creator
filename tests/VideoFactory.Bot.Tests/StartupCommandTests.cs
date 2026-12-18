@@ -86,6 +86,7 @@ public sealed class StartupCommandTests
             string json = await File.ReadAllTextAsync(report);
             Assert.Contains("\"schemaVersion\": 2", json, StringComparison.Ordinal);
             Assert.Contains("\"successfulDeliveryCount\": 0", json, StringComparison.Ordinal);
+            Assert.Contains("\"deliveryOutcome\": \"Failed\"", json, StringComparison.Ordinal);
             Assert.DoesNotContain("recipient", json, StringComparison.OrdinalIgnoreCase);
             Assert.True(await SatisfiesAcceptanceEvidenceV2SchemaAsync(json));
             JsonObject invalid = JsonNode.Parse(json)!.AsObject();
@@ -100,6 +101,14 @@ public sealed class StartupCommandTests
     {
         Assert.Equal(2, await VideoFactoryHost.RunAsync([
             "acceptance-evidence", "--job=not-a-guid", "--output=evidence.json"
+        ]));
+    }
+
+    [Fact]
+    public async Task DeliveryReconciliationRequiresExplicitResolutionAndReason()
+    {
+        Assert.Equal(2, await VideoFactoryHost.RunAsync([
+            "delivery-reconcile", $"--receipt={Guid.NewGuid()}", "--resolution=failed"
         ]));
     }
 
