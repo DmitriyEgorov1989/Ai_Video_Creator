@@ -331,6 +331,26 @@ public static class VideoFactoryHost
             new StyleProfileArtifactPublisher(
                 services.GetRequiredService<IArtifactStore>(),
                 BuildWorkspaceRoot(services)));
+        builder.Services.AddSingleton<IReferenceStyleStructureAnalyzer>(services =>
+        {
+            MimicOptions configured = services.GetRequiredService<IOptions<MimicOptions>>().Value;
+            string workspaceRoot = BuildWorkspaceRoot(services);
+            string mimicWorkspace = ResolveWorkspacePath(workspaceRoot, configured.WorkspacePath);
+            Directory.CreateDirectory(mimicWorkspace);
+            var mimic = new MimicMcpReferenceStyleStructureAnalyzer(new MimicMcpAdapterOptions(
+                ResolveNodeExecutablePath(workspaceRoot, configured.NodePath),
+                ResolveWorkspacePath(workspaceRoot, configured.ServerEntryPath),
+                mimicWorkspace,
+                TimeSpan.FromSeconds(configured.DeadlineSeconds),
+                TimeSpan.FromSeconds(configured.ShutdownTimeoutSeconds),
+                configured.MaxOutputBytes,
+                configured.MaxConcurrentSessions,
+                TimeSpan.FromSeconds(configured.MaxReferenceDurationSeconds)));
+            return new PersistedReferenceStyleStructureAnalyzer(
+                mimic,
+                services.GetRequiredService<IArtifactStore>(),
+                workspaceRoot);
+        });
         builder.Services.AddSingleton<CreateStyleProfileUseCase>();
         builder.Services.AddSingleton<ActivateStyleProfileUseCase>();
         builder.Services.AddSingleton<ListStyleProfilesUseCase>();
@@ -677,7 +697,27 @@ public static class VideoFactoryHost
          _ = services.GetRequiredService<IOptions<AiApiOptions>>().Value;
          _ = services.GetRequiredService<IOptions<PlanningOptions>>().Value;
          _ = services.GetRequiredService<IOptions<StyleProfileVisionOptions>>().Value;
+         _ = services.GetRequiredService<IOptions<MimicOptions>>().Value;
         _ = services.GetRequiredService<IOptions<ProcessTimeoutOptions>>().Value;
+    }
+
+    private static string ResolveWorkspacePath(string workspaceRoot, string configuredPath) =>
+        Path.GetFullPath(Path.IsPathFullyQualified(configuredPath)
+            ? configuredPath
+            : Path.Combine(workspaceRoot, configuredPath));
+
+    private static string ResolveNodeExecutablePath(string workspaceRoot, string configuredPath)
+    {
+        if (string.Equals(configuredPath, "node.exe", StringComparison.OrdinalIgnoreCase))
+        {
+            foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
+                         .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
+            {
+                string candidate = Path.GetFullPath(Path.Combine(directory.Trim(), "node.exe"));
+                if (File.Exists(candidate)) return candidate;
+            }
+        }
+        return ResolveWorkspacePath(workspaceRoot, configuredPath);
     }
 
     private static async Task InitializeStorageAsync(

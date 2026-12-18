@@ -20,7 +20,7 @@ public sealed class MimicMcpProcessLifetimeTests
             string videoPath = Path.Combine(workspace, "reference.mp4");
             await File.WriteAllBytesAsync(videoPath, [0]);
             string serverEntry = Path.Combine(AppContext.BaseDirectory, "StyleProfiles", "Fixtures", "dist", "index.js");
-            using var sut = new MimicMcpReferenceStyleStructureAnalyzer(new MimicMcpAdapterOptions(
+            var options = new MimicMcpAdapterOptions(
                 nodePath,
                 serverEntry,
                 workspace,
@@ -28,7 +28,11 @@ public sealed class MimicMcpProcessLifetimeTests
                 TimeSpan.FromMilliseconds(100),
                 64 * 1024,
                 1,
-                TimeSpan.FromMinutes(10)));
+                TimeSpan.FromMinutes(10));
+            using var sut = new MimicMcpReferenceStyleStructureAnalyzer(
+                options,
+                new SdkMimicMcpSessionFactory(options),
+                verifyPackageIntegrity: false);
 
             ReferenceStyleStructureResult result = await sut.AnalyzeAsync(
                 new ReferenceStyleStructureRequest(videoPath),

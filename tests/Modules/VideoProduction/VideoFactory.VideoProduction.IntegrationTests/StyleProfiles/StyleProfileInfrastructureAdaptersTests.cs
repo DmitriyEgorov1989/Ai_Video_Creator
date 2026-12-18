@@ -5,6 +5,8 @@ using VideoFactory.VideoProduction.Application.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Infrastructure.StyleProfiles;
+using VideoFactory.VideoProduction.Infrastructure.Storage;
+using VideoFactory.VideoProduction.IntegrationTests.Storage;
 
 namespace VideoFactory.VideoProduction.IntegrationTests.StyleProfiles;
 
@@ -215,6 +217,79 @@ public sealed class StyleProfileInfrastructureAdaptersTests
         }
     }
 
+    [Fact]
+    public async Task PersistedStructureAnalyzerReusesVerifiedArtifactAfterRestart()
+    {
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            byte[] referenceBytes = "reference"u8.ToArray();
+            string referencePath = Path.Combine(root, "reference.mp4");
+            await File.WriteAllBytesAsync(referencePath, referenceBytes);
+            ArtifactId referenceId = ArtifactId.New();
+            RecordingArtifactStore artifacts = new();
+            CountingStructureAnalyzer firstInner = new();
+            PersistedReferenceStyleStructureAnalyzer first = new(firstInner, artifacts, root);
+            ReferenceStyleStructureRequest request = new(
+                referencePath, SessionId, referenceId, Hash(referenceBytes));
+
+            ReferenceStyleStructureResult firstResult = await first.AnalyzeAsync(request, CancellationToken.None);
+            artifacts.Found = Assert.Single(artifacts.Registered);
+            PersistedReferenceStyleStructureAnalyzer restarted = new(
+                new ThrowingStructureAnalyzer(), artifacts, root);
+            ReferenceStyleStructureResult recovered = await restarted.AnalyzeAsync(request, CancellationToken.None);
+
+            Assert.IsType<ReferenceStyleStructureResult.Succeeded>(firstResult);
+            Assert.IsType<ReferenceStyleStructureResult.Succeeded>(recovered);
+            Assert.Equal(1, firstInner.CallCount);
+            Assert.Equal("style-profile-mimic-analysis", artifacts.Found.ArtifactType);
+            Assert.Equal(referenceId, artifacts.Found.ParentArtifactId);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task PersistedStructureAnalyzerReusesArtifactFromSqliteAfterRestart()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        string root = CreateTemporaryDirectory();
+        try
+        {
+            byte[] referenceBytes = "reference"u8.ToArray();
+            string referencePath = Path.Combine(root, "reference.mp4");
+            await File.WriteAllBytesAsync(referencePath, referenceBytes);
+            ArtifactId referenceId = ArtifactId.New();
+            SqliteArtifactStore artifacts = new(database.ConnectionString);
+            Assert.IsType<ArtifactRegistrationResult.Created>(await artifacts.RegisterAsync(
+                new ArtifactRecord(
+                    referenceId, "StyleProfileReferenceVideo", "reference.mp4", Hash(referenceBytes),
+                    referenceBytes.Length, null, null, "test"),
+                CancellationToken.None));
+            CountingStructureAnalyzer firstInner = new();
+            ReferenceStyleStructureRequest request = new(
+                referencePath, SessionId, referenceId, Hash(referenceBytes));
+            PersistedReferenceStyleStructureAnalyzer first = new(firstInner, artifacts, root);
+
+            Assert.IsType<ReferenceStyleStructureResult.Succeeded>(
+                await first.AnalyzeAsync(request, CancellationToken.None));
+            PersistedReferenceStyleStructureAnalyzer restarted = new(
+                new ThrowingStructureAnalyzer(),
+                new SqliteArtifactStore(database.ConnectionString),
+                root);
+
+            Assert.IsType<ReferenceStyleStructureResult.Succeeded>(
+                await restarted.AnalyzeAsync(request, CancellationToken.None));
+            Assert.Equal(1, firstInner.CallCount);
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private static string CreateTemporaryDirectory()
     {
         string path = Path.Combine(Path.GetTempPath(), $"style-profile-adapters-{Guid.NewGuid():N}");
@@ -275,6 +350,39 @@ public sealed class StyleProfileInfrastructureAdaptersTests
 
         public Task<IReadOnlyList<ArtifactRecord>> ListAsync(JobId jobId, string artifactType, CancellationToken cancellationToken) =>
             throw new NotSupportedException();
+    }
+
+    private sealed class CountingStructureAnalyzer : IReferenceStyleStructureAnalyzer
+    {
+        public int CallCount { get; private set; }
+
+        public Task<ReferenceStyleStructureResult> AnalyzeAsync(
+            ReferenceStyleStructureRequest request,
+            CancellationToken cancellationToken)
+        {
+            CallCount++;
+            return Task.FromResult<ReferenceStyleStructureResult>(new ReferenceStyleStructureResult.Succeeded(
+                new ReferenceStyleAnalysis(
+                    new ReferenceMediaMetadata(1_000, 360, 640, new(30, 1)),
+                    [new ReferenceStyleShot(0m, 1m, ReferenceMotionCategory.Static)],
+                    StyleMetric.Unknown(),
+                    new ReferenceCaptionAvailability(
+                        ReferenceCaptionAvailabilityStatus.Unavailable,
+                        ReferenceCaptionUnavailableReason.WindowsOcrUnavailable)),
+                new ReferenceStyleStructureProvenance(
+                    MimicMcpReferenceStyleStructureAnalyzer.ExpectedServerVersion,
+                    MimicMcpReferenceStyleStructureAnalyzer.ExpectedCommitSha,
+                    MimicMcpReferenceStyleStructureAnalyzer.ExpectedSchemaSha256,
+                    request.ReferenceSha256!)));
+        }
+    }
+
+    private sealed class ThrowingStructureAnalyzer : IReferenceStyleStructureAnalyzer
+    {
+        public Task<ReferenceStyleStructureResult> AnalyzeAsync(
+            ReferenceStyleStructureRequest request,
+            CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("Mimic must not be called when a valid artifact exists.");
     }
 
     private sealed class IntakeStore(StyleProfileIntakeSession intake) : IStyleProfileStore

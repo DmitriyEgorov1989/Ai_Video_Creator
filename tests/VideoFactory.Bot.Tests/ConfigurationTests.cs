@@ -132,6 +132,40 @@ public sealed class ConfigurationTests
     }
 
     [Fact]
+    public void MimicDeadlineMustExceedShutdownTimeout()
+    {
+        IConfiguration configuration = BuildConfiguration(new Dictionary<string, string?>
+        {
+            ["Mimic:DeadlineSeconds"] = "5",
+            ["Mimic:ShutdownTimeoutSeconds"] = "5"
+        });
+        using ServiceProvider services = BuildServices(configuration);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => services.GetRequiredService<IOptions<MimicOptions>>().Value);
+
+        Assert.Contains("Mimic deadline must exceed shutdown timeout.", exception.Failures);
+    }
+
+    [Theory]
+    [InlineData("C:\\outside")]
+    [InlineData("\\outside")]
+    [InlineData("../outside")]
+    public void MimicWorkspaceMustStayInsideApplicationWorkspace(string workspacePath)
+    {
+        IConfiguration configuration = BuildConfiguration(new Dictionary<string, string?>
+        {
+            ["Mimic:WorkspacePath"] = workspacePath
+        });
+        using ServiceProvider services = BuildServices(configuration);
+
+        OptionsValidationException exception = Assert.Throws<OptionsValidationException>(
+            () => services.GetRequiredService<IOptions<MimicOptions>>().Value);
+
+        Assert.Contains("Mimic:WorkspacePath must be a contained relative path.", exception.Failures);
+    }
+
+    [Fact]
     public void NonPositiveTelegramProgressIntervalIsRejected()
     {
         IConfiguration configuration = BuildConfiguration(new Dictionary<string, string?>

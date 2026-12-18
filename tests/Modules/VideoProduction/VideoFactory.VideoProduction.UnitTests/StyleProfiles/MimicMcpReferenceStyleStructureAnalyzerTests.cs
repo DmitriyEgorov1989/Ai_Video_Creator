@@ -48,6 +48,21 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
     }
 
     [Fact]
+    public async Task PublicAdapterRejectsUnpinnedMimicPackageBytes()
+    {
+        using var workspace = new TemporaryWorkspace();
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(ValidOptions(workspace.Path));
+
+        ReferenceStyleStructureResult result = await sut.AnalyzeAsync(
+            new ReferenceStyleStructureRequest(workspace.VideoPath),
+            CancellationToken.None);
+
+        Assert.Equal(
+            "analysis.mimic_package_integrity_mismatch",
+            Assert.IsType<ReferenceStyleStructureResult.Failed>(result).ErrorCode);
+    }
+
+    [Fact]
     public async Task MapsStrictValidTextResultToOwnedAnalysis()
     {
         using var workspace = new TemporaryWorkspace();
@@ -71,6 +86,9 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
         Assert.Equal(1, session.CallCount);
         Assert.Equal("analyze_reference", session.LastToolName);
         Assert.Equal(workspace.VideoPath, session.LastArguments!["video"]);
+        Assert.Equal(
+            Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData([])),
+            success.Provenance.ReferenceSha256);
     }
 
     [Fact]
@@ -93,6 +111,29 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
             success.Analysis.Metadata.FrameRate.Numerator / (decimal)success.Analysis.Metadata.FrameRate.Denominator,
             29.970028m,
             29.970031m);
+    }
+
+    [Theory]
+    [InlineData("\"transitions\": []", "\"transitions\": [{ \"kind\": \"dissolve\" }]")]
+    [InlineData("\"overlayChanges\": []", "\"overlayChanges\": [1]")]
+    [InlineData("\"durationSeconds\": 6", "\"durationSeconds\": 7")]
+    public async Task RejectsUnsupportedOrInconsistentMeasuredStructure(string current, string replacement)
+    {
+        using var workspace = new TemporaryWorkspace();
+        var session = new FakeMimicMcpSession(
+            [new MimicMcpTool("analyze_reference", PinnedSchemaSha256)],
+            new MimicMcpCallResult(false, [ValidResultText.Replace(current, replacement)]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(
+            ValidOptions(workspace.Path),
+            new FakeMimicMcpSessionFactory(session));
+
+        ReferenceStyleStructureResult result = await sut.AnalyzeAsync(
+            new ReferenceStyleStructureRequest(workspace.VideoPath),
+            CancellationToken.None);
+
+        Assert.Equal(
+            "analysis.mimic_output_invalid",
+            Assert.IsType<ReferenceStyleStructureResult.Failed>(result).ErrorCode);
     }
 
     [Fact]

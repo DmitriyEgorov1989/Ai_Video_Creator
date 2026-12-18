@@ -114,7 +114,8 @@ public sealed class StyleProfileArtifactPublisher : IStyleProfileArtifactPublish
                     telegramUserId,
                     profileId = profile.Id.ToString(),
                     revisionId = profile.RevisionId.ToString(),
-                    profile.Fingerprint
+                    profile.Fingerprint,
+                    profile.Provenance
                 }, JsonOptions),
                 referenceArtifactId,
                 toolVersion);

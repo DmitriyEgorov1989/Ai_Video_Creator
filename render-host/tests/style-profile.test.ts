@@ -101,4 +101,20 @@ test("style profile V3 schema accepts owned measurements and rejects exact motio
   const measuredCaptions = await loadJson("fixtures/style-profile.v3.valid.json") as any;
   measuredCaptions.captions.layout = {value: "FullFrame", confidenceFraction: 1};
   assert.equal(validate(measuredCaptions), false);
+
+  for (const [container, property, value] of [
+    ["referenceAnalysis", "sourcePath", "C:\\private\\reference.mp4"],
+    ["referenceCaptions", "text", "invented OCR content"],
+    ["root", "css", ".caption { color: red; }"],
+    ["root", "reactComponent", "export default function Video() {}"],
+  ] as const) {
+    const excluded = await loadJson("fixtures/style-profile.v3.valid.json") as any;
+    const target = container === "root"
+      ? excluded
+      : container === "referenceCaptions"
+        ? excluded.referenceAnalysis.captions
+        : excluded.referenceAnalysis;
+    target[property] = value;
+    assert.equal(validate(excluded), false, `${property} must be excluded from V3`);
+  }
 });

@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ModelContextProtocol;
@@ -13,25 +14,30 @@ namespace VideoFactory.VideoProduction.Infrastructure.StyleProfiles;
 public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStructureAnalyzer, IDisposable
 {
     private const string ToolName = "analyze_reference";
-    private const string ExpectedServerVersion = "0.4.0";
-    private const string ExpectedSchemaSha256 = "cba68e7557b43bff16485a1a14f326328decabaa811f55b3d6dd025e6d3eb265";
+    internal const string ExpectedServerVersion = "0.4.0";
+    internal const string ExpectedCommitSha = "25d1e8f7b8a2f98f960aca376d1ec2290a6e9db0";
+    internal const string ExpectedSchemaSha256 = "cba68e7557b43bff16485a1a14f326328decabaa811f55b3d6dd025e6d3eb265";
+    internal const string ExpectedPackageTreeSha256 = "e165433e710f1bf1b62ec5eb41201d900f3b81919d073245641212f10d6bdba8";
     private readonly MimicMcpAdapterOptions options;
     private readonly IMimicMcpSessionFactory sessionFactory;
     private readonly SemaphoreSlim sessionSlots;
+    private readonly bool verifyPackageIntegrity;
 
     /// <summary>Создаёт ограниченный Mimic MCP adapter с production session factory.</summary>
     /// <param name="options">Доверенная конфигурация запуска; <see langword="null" /> недопустима.</param>
     public MimicMcpReferenceStyleStructureAnalyzer(MimicMcpAdapterOptions options)
-        : this(options, new SdkMimicMcpSessionFactory(options))
+        : this(options, new SdkMimicMcpSessionFactory(options), verifyPackageIntegrity: true)
     {
     }
 
     internal MimicMcpReferenceStyleStructureAnalyzer(
         MimicMcpAdapterOptions options,
-        IMimicMcpSessionFactory sessionFactory)
+        IMimicMcpSessionFactory sessionFactory,
+        bool verifyPackageIntegrity = false)
     {
         this.options = options ?? throw new ArgumentNullException(nameof(options));
         this.sessionFactory = sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory));
+        this.verifyPackageIntegrity = verifyPackageIntegrity;
         if (options.Deadline <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options));
         if (options.ShutdownTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options));
         if (options.ShutdownTimeout >= options.Deadline) throw new ArgumentOutOfRangeException(nameof(options));
@@ -47,14 +53,23 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (!TryValidatePaths(request.FilePath, out string pathError))
-            return Failed("analysis.mimic_path_invalid", pathError);
+        if (!TryValidatePaths(request.FilePath, out string validationCode, out string pathError))
+            return Failed(validationCode, pathError);
         using var deadline = new CancellationTokenSource(options.Deadline - options.ShutdownTimeout);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
         bool entered = false;
         string? workingDirectory = null;
         try
         {
+            await using FileStream referenceStream = new(
+                request.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024,
+                FileOptions.Asynchronous | FileOptions.SequentialScan);
+            string referenceSha256 = Convert.ToHexStringLower(
+                await SHA256.HashDataAsync(referenceStream, linked.Token));
+            if (request.ReferenceSha256 is not null
+                && (!IsSha256(request.ReferenceSha256)
+                    || !string.Equals(referenceSha256, request.ReferenceSha256, StringComparison.Ordinal)))
+                return Failed("analysis.mimic_reference_hash_mismatch", "Reference bytes do not match the verified SHA-256.");
             await sessionSlots.WaitAsync(linked.Token);
             entered = true;
             workingDirectory = CreateWorkingDirectory();
@@ -84,7 +99,13 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             if (call.TextContent.Count != 1)
                 return Failed("analysis.mimic_content_invalid", "Mimic must return exactly one text result.");
 
-            return ParseResult(call.TextContent[0]);
+            referenceStream.Position = 0;
+            string hashAfterAnalysis = Convert.ToHexStringLower(
+                await SHA256.HashDataAsync(referenceStream, linked.Token));
+            if (!string.Equals(referenceSha256, hashAfterAnalysis, StringComparison.Ordinal))
+                return Failed("analysis.mimic_reference_hash_mismatch", "Reference bytes changed during Mimic analysis.");
+
+            return ParseResult(call.TextContent[0], referenceSha256);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -123,7 +144,7 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
     /// <inheritdoc />
     public void Dispose() => sessionSlots.Dispose();
 
-    private ReferenceStyleStructureResult ParseResult(string text)
+    private ReferenceStyleStructureResult ParseResult(string text, string referenceSha256)
     {
         try
         {
@@ -148,8 +169,8 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             decimal fps = ReadPositiveDecimal(styleSpec, "fps");
             if (fps > 1_000m) throw new JsonException("Mimic styleSpec fps exceeds the supported range.");
 
-            ValidateArray(styleSpec, "transitions", JsonValueKind.Object);
-            ValidateArray(styleSpec, "overlayChanges", JsonValueKind.Number);
+            ValidateEmptyArray(styleSpec, "transitions");
+            ValidateEmptyArray(styleSpec, "overlayChanges");
             ValidateArray(styleSpec, "beats", JsonValueKind.Number);
             if (styleSpec.GetProperty("captions").ValueKind != JsonValueKind.Null)
                 return InvalidOutput("Mimic captions must be unavailable on Windows.");
@@ -177,6 +198,8 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             decimal shotTimelineSeconds = measuredShots[^1].End;
             if (shotTimelineSeconds <= 0m)
                 throw new JsonException("Mimic shot timeline must be positive.");
+            if (shotTimelineSeconds != durationSeconds)
+                throw new JsonException("Mimic shot timeline must match the measured duration.");
 
             ImmutableArray<ReferenceStyleShot> shots = measuredShots
                 .Select(shot => new ReferenceStyleShot(
@@ -203,7 +226,13 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
                 new ReferenceCaptionAvailability(
                     ReferenceCaptionAvailabilityStatus.Unavailable,
                     ReferenceCaptionUnavailableReason.WindowsOcrUnavailable));
-            return new ReferenceStyleStructureResult.Succeeded(analysis);
+            return new ReferenceStyleStructureResult.Succeeded(
+                analysis,
+                new ReferenceStyleStructureProvenance(
+                    ExpectedServerVersion,
+                    ExpectedCommitSha,
+                    ExpectedSchemaSha256,
+                    referenceSha256));
         }
         catch (Exception exception) when (exception is JsonException or ArgumentException or OverflowException)
         {
@@ -278,6 +307,13 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             throw new JsonException($"Mimic {propertyName} has an invalid shape.");
     }
 
+    private static void ValidateEmptyArray(JsonElement parent, string propertyName)
+    {
+        JsonElement element = parent.GetProperty(propertyName);
+        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() != 0)
+            throw new JsonException($"Mimic {propertyName} contains unsupported measurements.");
+    }
+
     private static bool HasExactlyProperties(JsonElement element, params string[] expected)
     {
         JsonProperty[] properties = element.EnumerateObject().ToArray();
@@ -296,11 +332,12 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
         return directory;
     }
 
-    private bool TryValidatePaths(string videoPath, out string error)
+    private bool TryValidatePaths(string videoPath, out string errorCode, out string error)
     {
         if (!IsSafeExistingLocalPath(options.NodeExecutablePath, expectDirectory: false)
             || !string.Equals(Path.GetFileName(options.NodeExecutablePath), "node.exe", StringComparison.OrdinalIgnoreCase))
         {
+            errorCode = "analysis.mimic_path_invalid";
             error = "Node executable must be an existing absolute local node.exe path without traversal or reparse points.";
             return false;
         }
@@ -308,21 +345,62 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             || !string.Equals(Path.GetFileName(options.ServerEntryPath), "index.js", StringComparison.OrdinalIgnoreCase)
             || !string.Equals(Path.GetFileName(Path.GetDirectoryName(options.ServerEntryPath)), "dist", StringComparison.OrdinalIgnoreCase))
         {
+            errorCode = "analysis.mimic_path_invalid";
             error = "Mimic entry must be an existing absolute local dist/index.js path without traversal or reparse points.";
             return false;
         }
         if (!IsSafeExistingLocalPath(options.WorkspaceRoot, expectDirectory: true))
         {
+            errorCode = "analysis.mimic_path_invalid";
             error = "Mimic workspace must be an existing absolute local directory without traversal or reparse points.";
             return false;
         }
         if (!IsSafeExistingLocalPath(videoPath, expectDirectory: false))
         {
+            errorCode = "analysis.mimic_path_invalid";
             error = "Reference video must be an existing absolute local path without traversal or reparse points.";
             return false;
         }
+        if (verifyPackageIntegrity && !HasExpectedPackageTreeHash(options.ServerEntryPath))
+        {
+            errorCode = "analysis.mimic_package_integrity_mismatch";
+            error = "Installed Mimic package bytes do not match pinned mimic-reels-mcp 0.4.0.";
+            return false;
+        }
+        errorCode = string.Empty;
         error = string.Empty;
         return true;
+    }
+
+    private static bool HasExpectedPackageTreeHash(string serverEntryPath)
+    {
+        try
+        {
+            string? packageRoot = Directory.GetParent(Path.GetDirectoryName(serverEntryPath)!)?.FullName;
+            if (packageRoot is null) return false;
+            using IncrementalHash hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+            foreach (string file in Directory.EnumerateFiles(packageRoot, "*", SearchOption.AllDirectories)
+                         .Where(path => !Path.GetRelativePath(packageRoot, path).Split(
+                             [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                             StringSplitOptions.RemoveEmptyEntries).Contains("node_modules", StringComparer.OrdinalIgnoreCase))
+                         .OrderBy(path => Path.GetRelativePath(packageRoot, path).Replace('\\', '/'), StringComparer.Ordinal))
+            {
+                if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) return false;
+                string relativePath = Path.GetRelativePath(packageRoot, file).Replace('\\', '/');
+                hash.AppendData(Encoding.UTF8.GetBytes(relativePath));
+                hash.AppendData([0]);
+                hash.AppendData(File.ReadAllBytes(file));
+                hash.AppendData([0]);
+            }
+            return string.Equals(
+                Convert.ToHexStringLower(hash.GetHashAndReset()),
+                ExpectedPackageTreeSha256,
+                StringComparison.Ordinal);
+        }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return false;
+        }
     }
 
     private static bool IsSafeExistingLocalPath(string? path, bool expectDirectory)
@@ -366,4 +444,13 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
 
     private static ReferenceStyleStructureResult Failed(string code, string message) =>
         new ReferenceStyleStructureResult.Failed(code, message);
+
+    private static bool IsSha256(string value) =>
+        value.Length == 64
+        && value.All(character => character is (>= '0' and <= '9') or (>= 'a' and <= 'f'));
+
+    internal static bool IsPinnedProvenance(ReferenceStyleStructureProvenance provenance) =>
+        string.Equals(provenance.AnalyzerVersion, ExpectedServerVersion, StringComparison.Ordinal)
+        && string.Equals(provenance.CommitSha, ExpectedCommitSha, StringComparison.Ordinal)
+        && string.Equals(provenance.ToolSchemaSha256, ExpectedSchemaSha256, StringComparison.Ordinal);
 }

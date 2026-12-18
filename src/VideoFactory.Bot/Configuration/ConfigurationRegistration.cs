@@ -162,6 +162,22 @@ public static class ConfigurationRegistration
             .Validate(options => options.TimeoutSeconds > 0,
                 "StyleProfileVision:TimeoutSeconds must be greater than zero.");
 
+        OptionsBuilder<MimicOptions> mimic = services.AddOptions<MimicOptions>()
+            .Bind(configuration.GetSection(MimicOptions.SectionName))
+            .Validate(options => !string.IsNullOrWhiteSpace(options.NodePath)
+                && !string.IsNullOrWhiteSpace(options.ServerEntryPath)
+                && !string.IsNullOrWhiteSpace(options.WorkspacePath),
+                "Mimic paths are required.")
+            .Validate(options => IsContainedRelativePath(options.WorkspacePath),
+                "Mimic:WorkspacePath must be a contained relative path.")
+            .Validate(options => options.DeadlineSeconds > options.ShutdownTimeoutSeconds,
+                "Mimic deadline must exceed shutdown timeout.")
+            .Validate(options => options.ShutdownTimeoutSeconds > 0
+                && options.MaxOutputBytes > 0
+                && options.MaxConcurrentSessions > 0
+                && options.MaxReferenceDurationSeconds > 0,
+                "Mimic limits must be greater than zero.");
+
         OptionsBuilder<CriticOptions> critic = services.AddOptions<CriticOptions>()
             .Bind(configuration.GetSection(CriticOptions.SectionName))
             .Validate(options => options.MaxRemounts >= 0,
@@ -200,6 +216,7 @@ public static class ConfigurationRegistration
             aiApi.ValidateOnStart();
             planning.ValidateOnStart();
             styleProfileVision.ValidateOnStart();
+            mimic.ValidateOnStart();
             critic.ValidateOnStart();
             processTimeouts.ValidateOnStart();
         }
@@ -218,4 +235,12 @@ public static class ConfigurationRegistration
                 && !string.IsNullOrWhiteSpace(options.ApiKey)
                 && !string.IsNullOrWhiteSpace(options.Model));
     }
+
+    private static bool IsContainedRelativePath(string path) =>
+        !string.IsNullOrWhiteSpace(path)
+        && !Path.IsPathRooted(path)
+        && !path.Split(
+                [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+                StringSplitOptions.RemoveEmptyEntries)
+            .Any(segment => segment is "." or "..");
 }

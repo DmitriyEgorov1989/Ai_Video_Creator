@@ -172,6 +172,7 @@ public sealed class CreateStyleProfileUseCase
     private readonly IStyleProfileReferenceSource referenceSource;
     private readonly IStyleReferenceAnalyzer referenceAnalyzer;
     private readonly StyleVisionAnalyzer visionAnalyzer;
+    private readonly IReferenceStyleStructureAnalyzer structureAnalyzer;
     private readonly IStyleProfileArtifactPublisher artifactPublisher;
     private readonly IStyleProfileStore store;
 
@@ -179,18 +180,21 @@ public sealed class CreateStyleProfileUseCase
     /// <param name="referenceSource">Источник зарегистрированного эталона; <see langword="null" /> недопустим.</param>
     /// <param name="referenceAnalyzer">Локальный объективный анализатор; <see langword="null" /> недопустим.</param>
     /// <param name="visionAnalyzer">Управляемый облачный анализатор; <see langword="null" /> недопустим.</param>
+    /// <param name="structureAnalyzer">Структурный анализатор Mimic; <see langword="null" /> недопустим.</param>
     /// <param name="artifactPublisher">Publisher артефакта профиля; <see langword="null" /> недопустим.</param>
     /// <param name="store">Хранилище ревизий и активного выбора; <see langword="null" /> недопустимо.</param>
     public CreateStyleProfileUseCase(
         IStyleProfileReferenceSource referenceSource,
         IStyleReferenceAnalyzer referenceAnalyzer,
         StyleVisionAnalyzer visionAnalyzer,
+        IReferenceStyleStructureAnalyzer structureAnalyzer,
         IStyleProfileArtifactPublisher artifactPublisher,
         IStyleProfileStore store)
     {
         this.referenceSource = referenceSource ?? throw new ArgumentNullException(nameof(referenceSource));
         this.referenceAnalyzer = referenceAnalyzer ?? throw new ArgumentNullException(nameof(referenceAnalyzer));
         this.visionAnalyzer = visionAnalyzer ?? throw new ArgumentNullException(nameof(visionAnalyzer));
+        this.structureAnalyzer = structureAnalyzer ?? throw new ArgumentNullException(nameof(structureAnalyzer));
         this.artifactPublisher = artifactPublisher ?? throw new ArgumentNullException(nameof(artifactPublisher));
         this.store = store ?? throw new ArgumentNullException(nameof(store));
     }
@@ -216,6 +220,29 @@ public sealed class CreateStyleProfileUseCase
             if (sourceResult is StyleProfileReferenceSourceResult.Cancelled sourceCancelled)
                 return new CreateStyleProfileResult.Cancelled(sourceCancelled.ErrorCode, sourceCancelled.ErrorMessage);
             StyleProfileReference reference = ((StyleProfileReferenceSourceResult.Loaded)sourceResult).Reference;
+
+            ReferenceStyleStructureResult structureResult = await structureAnalyzer.AnalyzeAsync(
+                new ReferenceStyleStructureRequest(
+                    reference.LocalAnalysisRequest.FilePath,
+                    command.SessionId,
+                    reference.ReferenceArtifactId,
+                    reference.LocalAnalysisRequest.ReferenceSha256),
+                cancellationToken);
+            if (structureResult is ReferenceStyleStructureResult.Failed structureFailed)
+                return new CreateStyleProfileResult.Failed(structureFailed.ErrorCode, structureFailed.ErrorMessage);
+            if (structureResult is ReferenceStyleStructureResult.Cancelled structureCancelled)
+                return new CreateStyleProfileResult.Cancelled(structureCancelled.ErrorCode, structureCancelled.ErrorMessage);
+            ReferenceStyleStructureResult.Succeeded structureSuccess =
+                (ReferenceStyleStructureResult.Succeeded)structureResult;
+            if (!string.Equals(
+                    structureSuccess.Provenance.ReferenceSha256,
+                    reference.LocalAnalysisRequest.ReferenceSha256,
+                    StringComparison.Ordinal))
+            {
+                return new CreateStyleProfileResult.Failed(
+                    "analysis.mimic_reference_hash_mismatch",
+                    "Mimic analyzed bytes that do not match the verified reference.");
+            }
 
             StyleReferenceAnalysisResult localResult = await referenceAnalyzer.AnalyzeAsync(
                 reference.LocalAnalysisRequest, cancellationToken);
@@ -257,7 +284,7 @@ public sealed class CreateStyleProfileUseCase
 
             StyleVisionAnalyzerResult.Succeeded vision =
                 (StyleVisionAnalyzerResult.Succeeded)visionResult;
-            StyleProfile profile = Merge(local, vision);
+            StyleProfile profile = Merge(local, vision, structureSuccess);
             StyleProfileArtifactPublicationResult artifactResult = await artifactPublisher.PublishAsync(
                 command.SessionId, command.TelegramUserId, profile,
                 reference.ReferenceArtifactId, cancellationToken);
@@ -296,32 +323,43 @@ public sealed class CreateStyleProfileUseCase
         }
     }
 
-    private static StyleProfile Merge(StyleReferenceAnalysis local, StyleVisionAnalyzerResult.Succeeded vision)
+    private static StyleProfile Merge(
+        StyleReferenceAnalysis local,
+        StyleVisionAnalyzerResult.Succeeded vision,
+        ReferenceStyleStructureResult.Succeeded structure)
     {
         StyleProfileProvenance cloudProvenance = new(
             vision.Provider,
             vision.Model,
             local.Provenance[0].ReferenceSha256);
-        StyleProfileProvenance[] provenance = [.. local.Provenance, cloudProvenance];
+        StyleProfileProvenance[] provenance =
+        [
+            .. local.Provenance,
+            cloudProvenance,
+            new("mimic-reels-mcp", structure.Provenance.AnalyzerVersion, structure.Provenance.ReferenceSha256),
+            new("mimic-reels-mcp-commit", structure.Provenance.CommitSha, structure.Provenance.ReferenceSha256),
+            new("mimic-analyze-reference-schema", structure.Provenance.ToolSchemaSha256, structure.Provenance.ReferenceSha256)
+        ];
         string identity = string.Join('|', provenance
             .OrderBy(item => item.AnalyzerId, StringComparer.Ordinal)
             .ThenBy(item => item.AnalyzerVersion, StringComparer.Ordinal)
             .Select(item => $"{item.AnalyzerId}:{item.AnalyzerVersion}:{item.ReferenceSha256}"));
         StyleVisionAnalysis cloud = vision.Analysis;
         return new StyleProfile(
-        DeterministicProfileId("profile", identity),
-        DeterministicRevisionId("revision", identity),
-        local.Pacing,
-        local.Speech,
-        new VisualStyleProfile(
-            local.Visual.Motion,
-            local.Visual.Exposure,
-            FillUnknown(local.Visual.Palette, cloud.Palette),
-            FillUnknown(local.Visual.Hook, cloud.VisualHook)),
-        new CaptionStyleProfile(FillUnknown(local.Captions.Layout, cloud.Captions)),
-        new TransitionStyleProfile(FillUnknown(local.Transitions.DominantKind, cloud.Transition)),
-        local.Audio,
-        provenance);
+            DeterministicProfileId("profile", identity),
+            DeterministicRevisionId("revision", identity),
+            local.Pacing,
+            local.Speech,
+            new VisualStyleProfile(
+                local.Visual.Motion,
+                local.Visual.Exposure,
+                FillUnknown(local.Visual.Palette, cloud.Palette),
+                FillUnknown(local.Visual.Hook, cloud.VisualHook)),
+            new CaptionStyleProfile(new StyleCategory<CaptionLayout>(CaptionLayout.Unknown, 0m)),
+            new TransitionStyleProfile(new StyleCategory<TransitionKind>(TransitionKind.Cut, 1m)),
+            local.Audio,
+            provenance,
+            structure.Analysis);
     }
 
     private static StyleReferenceCvAnalysis? LocalCv(StyleReferenceAnalysis local)
@@ -345,7 +383,7 @@ public sealed class CreateStyleProfileUseCase
     private static Guid DeterministicGuid(string kind, string identity)
     {
         byte[] hash = System.Security.Cryptography.SHA256.HashData(
-            System.Text.Encoding.UTF8.GetBytes($"style-profile-v1:{kind}:{identity}"));
+            System.Text.Encoding.UTF8.GetBytes($"style-profile-v3:{kind}:{identity}"));
         return new Guid(hash.AsSpan(0, 16));
     }
 

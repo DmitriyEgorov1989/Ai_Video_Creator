@@ -344,3 +344,34 @@ public sealed class StyleProfileVisionOptions
     /// <summary>Предельная длительность HTTP-вызова в секундах.</summary>
     public int TimeoutSeconds { get; init; } = 120;
 }
+
+/// <summary>Параметры закреплённого Mimic MCP adapter.</summary>
+public sealed class MimicOptions
+{
+    /// <summary>Имя секции конфигурации.</summary>
+    public const string SectionName = "Mimic";
+
+    /// <summary>Доверенный абсолютный или относительный к workspace путь к <c>node.exe</c>.</summary>
+    public string NodePath { get; init; } = "node.exe";
+
+    /// <summary>Доверенный абсолютный или относительный к workspace путь к Mimic <c>dist/index.js</c>.</summary>
+    public string ServerEntryPath { get; init; } = "tools/mimic-runtime/node_modules/mimic-reels-mcp/dist/index.js";
+
+    /// <summary>Относительный к workspace каталог изолированных MCP sessions.</summary>
+    public string WorkspacePath { get; init; } = "data/mimic-work";
+
+    /// <summary>Общий предел одной MCP session в секундах.</summary>
+    public int DeadlineSeconds { get; init; } = 120;
+
+    /// <summary>Предел остановки дерева процессов в секундах.</summary>
+    public int ShutdownTimeoutSeconds { get; init; } = 5;
+
+    /// <summary>Максимальный размер text result в байтах.</summary>
+    public int MaxOutputBytes { get; init; } = 65_536;
+
+    /// <summary>Максимальное число параллельных MCP sessions.</summary>
+    public int MaxConcurrentSessions { get; init; } = 1;
+
+    /// <summary>Максимальная длительность эталона в секундах.</summary>
+    public int MaxReferenceDurationSeconds { get; init; } = 1_800;
+}

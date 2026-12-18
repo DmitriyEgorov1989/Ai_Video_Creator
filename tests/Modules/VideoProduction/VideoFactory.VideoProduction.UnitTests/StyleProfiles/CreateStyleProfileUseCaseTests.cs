@@ -25,9 +25,17 @@ public sealed class CreateStyleProfileUseCaseTests
             CancellationToken.None);
 
         CreateStyleProfileResult.Created created = Assert.IsType<CreateStyleProfileResult.Created>(result);
-        Assert.Equal(["publisher", "store"], calls);
+        Assert.Equal(["mimic", "publisher", "store"], calls);
+        Assert.Equal(StyleProfile.CurrentSchemaVersion, created.Revision.Profile.SchemaVersion);
+        Assert.NotNull(created.Revision.Profile.ReferenceAnalysis);
+        Assert.Contains(created.Revision.Profile.Provenance, item =>
+            item.AnalyzerId == "mimic-reels-mcp" && item.AnalyzerVersion == "0.4.0");
+        Assert.Contains(created.Revision.Profile.Provenance, item =>
+            item.AnalyzerId == "mimic-reels-mcp-commit" && item.AnalyzerVersion == new string('b', 40));
+        Assert.Contains(created.Revision.Profile.Provenance, item =>
+            item.AnalyzerId == "mimic-analyze-reference-schema" && item.AnalyzerVersion == new string('c', 64));
         Assert.Equal(PaletteStyle.Warm, created.Revision.Profile.Visual.Palette.Value);
-        Assert.Equal(CaptionLayout.LowerThird, created.Revision.Profile.Captions.Layout.Value);
+        Assert.Equal(CaptionLayout.Unknown, created.Revision.Profile.Captions.Layout.Value);
         Assert.Equal(TransitionKind.Cut, created.Revision.Profile.Transitions.DominantKind.Value);
         Assert.Equal(VisualHookKind.ProductReveal, created.Revision.Profile.Visual.Hook.Value);
     }
@@ -48,23 +56,75 @@ public sealed class CreateStyleProfileUseCaseTests
 
         CreateStyleProfileResult.Failed failed = Assert.IsType<CreateStyleProfileResult.Failed>(result);
         Assert.Equal("style_profile.publish_failed", failed.ErrorCode);
-        Assert.Equal(["publisher"], calls);
+        Assert.Equal(["mimic", "publisher"], calls);
+        Assert.Equal(0, store.PublishCallCount);
+    }
+
+    [Fact]
+    public async Task FailedStructureAnalysisDoesNotPublishOrCallPaidAnalysis()
+    {
+        List<string> calls = [];
+        RecordingStore store = new(calls);
+        RecordingVisionProvider visionProvider = new(calls);
+        CreateStyleProfileUseCase useCase = CreateUseCase(
+            calls,
+            store,
+            new StyleProfileArtifactPublicationResult.Published(ArtifactId.New()),
+            new FailedStructureAnalyzer(calls),
+            visionProvider);
+
+        CreateStyleProfileResult result = await useCase.ExecuteAsync(
+            new CreateStyleProfileCommand(SessionId, UserId),
+            CancellationToken.None);
+
+        CreateStyleProfileResult.Failed failed = Assert.IsType<CreateStyleProfileResult.Failed>(result);
+        Assert.Equal("analysis.mimic_output_invalid", failed.ErrorCode);
+        Assert.Equal(["mimic"], calls);
+        Assert.Equal(0, visionProvider.AnalyzeCallCount);
+        Assert.Equal(0, store.PublishCallCount);
+    }
+
+    [Fact]
+    public async Task StructureReferenceHashMismatchDoesNotPublishOrCallPaidAnalysis()
+    {
+        List<string> calls = [];
+        RecordingStore store = new(calls);
+        RecordingVisionProvider visionProvider = new(calls);
+        CreateStyleProfileUseCase useCase = CreateUseCase(
+            calls,
+            store,
+            new StyleProfileArtifactPublicationResult.Published(ArtifactId.New()),
+            new RecordingStructureAnalyzer(calls, new string('d', 64)),
+            visionProvider);
+
+        CreateStyleProfileResult result = await useCase.ExecuteAsync(
+            new CreateStyleProfileCommand(SessionId, UserId),
+            CancellationToken.None);
+
+        Assert.Equal(
+            "analysis.mimic_reference_hash_mismatch",
+            Assert.IsType<CreateStyleProfileResult.Failed>(result).ErrorCode);
+        Assert.Equal(["mimic"], calls);
+        Assert.Equal(0, visionProvider.AnalyzeCallCount);
         Assert.Equal(0, store.PublishCallCount);
     }
 
     private static CreateStyleProfileUseCase CreateUseCase(
         List<string> calls,
         RecordingStore store,
-        StyleProfileArtifactPublicationResult publicationResult)
+        StyleProfileArtifactPublicationResult publicationResult,
+        IReferenceStyleStructureAnalyzer? structureAnalyzer = null,
+        IStyleVisionProvider? visionProvider = null)
     {
         StyleVisionAnalyzer visionAnalyzer = new(
-            new SuccessfulVisionProvider(),
+            visionProvider ?? new SuccessfulVisionProvider(),
             new EmptyAttemptStore(),
             new EmptyApprovalStore());
         return new CreateStyleProfileUseCase(
             new LoadedReferenceSource(),
             new SuccessfulReferenceAnalyzer(),
             visionAnalyzer,
+            structureAnalyzer ?? new RecordingStructureAnalyzer(calls),
             new RecordingPublisher(calls, publicationResult),
             store);
     }
@@ -139,6 +199,69 @@ public sealed class CreateStyleProfileUseCaseTests
                     new StyleVisionProviderCategory("Dissolve", 1m),
                     new StyleVisionProviderCategory("ProductReveal", 1m)),
                 new StyleVisionUsage(1, 0, 1, 1, 0m)));
+    }
+
+    private sealed class RecordingStructureAnalyzer(
+        List<string> calls,
+        string? referenceSha256 = null) : IReferenceStyleStructureAnalyzer
+    {
+        public Task<ReferenceStyleStructureResult> AnalyzeAsync(
+            ReferenceStyleStructureRequest request,
+            CancellationToken cancellationToken)
+        {
+            calls.Add("mimic");
+            return Task.FromResult<ReferenceStyleStructureResult>(new ReferenceStyleStructureResult.Succeeded(
+                new ReferenceStyleAnalysis(
+                    new ReferenceMediaMetadata(6_000, 360, 640, new(30, 1)),
+                    [
+                        new ReferenceStyleShot(0m, 0.5m, ReferenceMotionCategory.Pan),
+                        new ReferenceStyleShot(0.5m, 1m, ReferenceMotionCategory.Static)
+                    ],
+                    StyleMetric.Known(120m, 1m),
+                    new ReferenceCaptionAvailability(
+                        ReferenceCaptionAvailabilityStatus.Unavailable,
+                        ReferenceCaptionUnavailableReason.WindowsOcrUnavailable)),
+                new ReferenceStyleStructureProvenance(
+                    "0.4.0",
+                    new string('b', 40),
+                    new string('c', 64),
+                    referenceSha256 ?? new string('a', 64))));
+        }
+    }
+
+    private sealed class FailedStructureAnalyzer(List<string> calls) : IReferenceStyleStructureAnalyzer
+    {
+        public Task<ReferenceStyleStructureResult> AnalyzeAsync(
+            ReferenceStyleStructureRequest request,
+            CancellationToken cancellationToken)
+        {
+            calls.Add("mimic");
+            return Task.FromResult<ReferenceStyleStructureResult>(new ReferenceStyleStructureResult.Failed(
+                "analysis.mimic_output_invalid",
+                "invalid measured timeline"));
+        }
+    }
+
+    private sealed class RecordingVisionProvider(List<string> calls) : IStyleVisionProvider
+    {
+        public int AnalyzeCallCount { get; private set; }
+
+        public Task<StyleVisionCostEstimate> EstimateCostAsync(
+            StyleVisionRequest request,
+            CancellationToken cancellationToken)
+        {
+            calls.Add("vision-estimate");
+            return Task.FromResult(new StyleVisionCostEstimate(0m, "test", "test-model"));
+        }
+
+        public Task<StyleVisionResult> AnalyzeAsync(
+            StyleVisionRequest request,
+            CancellationToken cancellationToken)
+        {
+            AnalyzeCallCount++;
+            calls.Add("vision");
+            throw new InvalidOperationException("Vision analysis must not be called after Mimic failure.");
+        }
     }
 
     private sealed class EmptyAttemptStore : IStyleVisionAttemptStore
