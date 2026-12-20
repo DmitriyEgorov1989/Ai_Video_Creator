@@ -86,7 +86,8 @@ internal static class StyleProfileFixture
         CreateRecipe([0m, 0.5m, 1m]));
 
     internal static StyleProfile CreateV3(
-        ImmutableArray<ReferenceStyleShot>? shots = null) => new(
+        ImmutableArray<ReferenceStyleShot>? shots = null,
+        ReferenceStyleAnalysis? referenceAnalysis = null) => new(
         StyleProfileId.New(),
         StyleProfileRevisionId.New(),
         new PacingStyleProfile(
@@ -107,7 +108,7 @@ internal static class StyleProfileFixture
         new TransitionStyleProfile(new StyleCategory<TransitionKind>(TransitionKind.Cut, 1m)),
         new AudioStyleProfile(StyleMetric.Unknown(), StyleMetric.Unknown()),
         [new StyleProfileProvenance("mimic", "0.4.0", new string('a', 64))],
-        new ReferenceStyleAnalysis(
+        referenceAnalysis ?? new ReferenceStyleAnalysis(
             new ReferenceMediaMetadata(6_000, 1080, 1920, new FrameRate(30, 1)),
             shots ??
             [

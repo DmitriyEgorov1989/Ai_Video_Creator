@@ -2,6 +2,17 @@ using VideoFactory.VideoProduction.Domain.Identifiers;
 
 namespace VideoFactory.VideoProduction.Application.Delivery;
 
+/// <summary>Степень определённости результата отправки внешнему провайдеру.</summary>
+public enum VideoDeliveryOutcome
+{
+    /// <summary>Провайдер подтвердил доставку.</summary>
+    Confirmed,
+    /// <summary>Доставка заведомо не выполнена.</summary>
+    ConfirmedFailure,
+    /// <summary>Провайдер мог принять файл; повтор требует сверки владельцем.</summary>
+    UnknownResult
+}
+
 /// <summary>Запрос на доставку готового Artifact пользователю.</summary>
 public sealed record VideoDeliveryRequest(
     JobId JobId,
@@ -25,6 +36,10 @@ public sealed record VideoDeliveryResult(
     string? UploadedSha256,
     long? UploadedSizeBytes)
 {
+    /// <summary>Результат отправки; неопределённый исход запрещает автоматический повтор.</summary>
+    public VideoDeliveryOutcome Outcome { get; init; } = IsSuccess
+        ? VideoDeliveryOutcome.Confirmed : VideoDeliveryOutcome.ConfirmedFailure;
+
     /// <summary>Создаёт успешный результат.</summary>
     public static VideoDeliveryResult Succeeded(
         string? remoteMessageId,
@@ -34,6 +49,10 @@ public sealed record VideoDeliveryResult(
 
     /// <summary>Создаёт ожидаемую ошибку.</summary>
     public static VideoDeliveryResult Failed(string code, string message) => new(false, code, message, null, null, null);
+
+    /// <summary>Сохраняет неопределённый исход и исходную диагностику транспорта.</summary>
+    public static VideoDeliveryResult Unknown(string message) =>
+        new(false, "delivery.unknown_result", message, null, null, null) { Outcome = VideoDeliveryOutcome.UnknownResult };
 }
 
 /// <summary>Отправляет только проверенный и опубликованный MP4.</summary>

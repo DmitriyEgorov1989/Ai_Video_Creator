@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Collections.Immutable;
 using VideoFactory.VideoProduction.Application.Critique;
 using VideoFactory.VideoProduction.Application.Storage;
 using VideoFactory.VideoProduction.Application.StyleProfiles;
@@ -13,14 +14,31 @@ namespace VideoFactory.VideoProduction.UnitTests.StyleProfiles;
 
 public sealed class StyleSimilarityCritiqueTests
 {
-    [Fact]
-    public async Task PublishesCompleteArtifactAndReusesItWithoutRepeatedAnalysis()
+    [Theory]
+    [InlineData("music", "Passed", 100)]
+    [InlineData("speech", "Passed", 100)]
+    [InlineData("insufficient", "Inconclusive", 100)]
+    [InlineData("degraded", "Failed", 60)]
+    public async Task PublishesCompleteArtifactAndReusesItWithoutRepeatedAnalysis(string scenario, string verdict, decimal score)
     {
         string workspace = Path.Combine(Path.GetTempPath(), $"style-similarity-{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(workspace, "data", "jobs", "render"));
         try
         {
             StyleProfile profile = StyleProfileFixture.CreateV3();
+            ReferenceStyleAnalysis original = profile.ReferenceAnalysis!;
+            ReferenceStyleAnalysis reference = scenario == "insufficient"
+                ? new(original.Metadata, [new ReferenceStyleShot(0m, 1m, ReferenceMotionCategory.Unknown)], StyleMetric.Unknown(), original.Captions)
+                : scenario == "speech"
+                    ? new(original.Metadata, original.Shots, StyleMetric.Unknown(), original.Captions)
+                    : original;
+            ReferenceStyleAnalysis rendered = scenario == "degraded"
+                ? new(original.Metadata, original.Shots.Select(shot => new ReferenceStyleShot(shot.StartFraction, shot.EndFraction,
+                    shot.Motion == ReferenceMotionCategory.Static ? ReferenceMotionCategory.Pan : ReferenceMotionCategory.Static)).ToImmutableArray(),
+                    StyleMetric.Known(original.BeatsPerMinute.Value!.Value * 2, 1m), original.Captions)
+                : reference;
+            if (scenario is "speech" or "insufficient")
+                profile = StyleProfileFixture.CreateV3(referenceAnalysis: reference);
             ArtifactId referenceId = ArtifactId.New();
             ArtifactId profileArtifactId = CreateProfileArtifactId(profile);
             ArtifactId renderId = ArtifactId.New();
@@ -30,7 +48,7 @@ public sealed class StyleSimilarityCritiqueTests
             var store = new FakeArtifactStore(
                 new ArtifactRecord(referenceId, "style-profile-reference", "reference.mp4", new string('a', 64), 1, null, null, "test"),
                 new ArtifactRecord(profileArtifactId, "style-profile", "profile.json", new string('b', 64), 1, null, referenceId, "test"));
-            var analyzer = new FakeAnalyzer(profile.ReferenceAnalysis!, renderHash);
+            var analyzer = new FakeAnalyzer(rendered, renderHash);
             var critique = new StyleSimilarityCritique(analyzer, store, workspace);
             var request = new StyleSimilarityCritiqueRequest(
                 JobId.New(),
@@ -59,8 +77,13 @@ public sealed class StyleSimilarityCritiqueTests
             using JsonDocument document = JsonDocument.Parse(await File.ReadAllTextAsync(Path.Combine(workspace, report.RelativePath)));
             Assert.Equal(referenceId.ToString(), document.RootElement.GetProperty("referenceArtifact").GetProperty("id").GetString());
             Assert.Equal(renderId.ToString(), document.RootElement.GetProperty("renderedArtifact").GetProperty("id").GetString());
-            Assert.Equal("style-similarity-thresholds.v1", document.RootElement.GetProperty("thresholdsVersion").GetString());
-            Assert.Equal("Passed", document.RootElement.GetProperty("visualQuality").GetProperty("verdict").GetString());
+            Assert.Equal("style-similarity-thresholds.v2", document.RootElement.GetProperty("thresholdsVersion").GetString());
+            Assert.Equal(verdict, document.RootElement.GetProperty("visualQuality").GetProperty("verdict").GetString());
+            Assert.Equal(score, published.Score);
+            Assert.Equal(2, document.RootElement.GetProperty("schemaVersion").GetInt32());
+            Assert.Equal(scenario == "insufficient" ? 0.142857142857m : scenario == "speech" ? 0.571428571429m : 0.714285714286m,
+                document.RootElement.GetProperty("coverageFraction").GetDecimal());
+            Assert.Equal("TransitionEffectsUnavailable", document.RootElement.GetProperty("metrics").GetProperty("transitions").GetProperty("reason").GetString());
             Assert.Equal("Skipped", document.RootElement.GetProperty("metrics").GetProperty("captions").GetProperty("status").GetString());
         }
         finally

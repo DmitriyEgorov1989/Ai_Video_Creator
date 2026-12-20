@@ -213,7 +213,7 @@ public sealed class RepeatDeliveryUseCase
             artifact.ArtifactId,
             command.TelegramUserId,
             deliveryResult.RemoteMessageId,
-            uploadMatches ? "succeeded" : "failed",
+            deliveryResult.Outcome == VideoDeliveryOutcome.UnknownResult ? "sending" : uploadMatches ? "succeeded" : "failed",
             deliveryResult.IsSuccess && !uploadMatches ? "delivery.evidence_mismatch" : deliveryResult.ErrorCode,
             deliveryResult.IsSuccess && !uploadMatches
                 ? "Uploaded bytes do not match the verified artifact."

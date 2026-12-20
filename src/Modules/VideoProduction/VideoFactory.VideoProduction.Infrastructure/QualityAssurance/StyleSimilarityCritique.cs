@@ -11,11 +11,11 @@ using VideoFactory.VideoProduction.Infrastructure.Storage;
 
 namespace VideoFactory.VideoProduction.Infrastructure.QualityAssurance;
 
-/// <summary>Анализирует render-output и публикует неизменяемый Style Similarity V1.</summary>
+/// <summary>Анализирует render-output и публикует неизменяемый Style Similarity V2.</summary>
 public sealed class StyleSimilarityCritique : IStyleSimilarityCritique
 {
-    private const string ThresholdsVersion = "style-similarity-thresholds.v1";
-    private const string ToolVersion = "style-similarity-critic-v1";
+    private const string ThresholdsVersion = "style-similarity-thresholds.v2";
+    private const string ToolVersion = "style-similarity-critic-v2";
     private const decimal PassingScore = 70m;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -90,7 +90,8 @@ public sealed class StyleSimilarityCritique : IStyleSimilarityCritique
         StyleSimilarityResult similarity = StyleSimilarityCalculator.Calculate(
             request.StyleProfile.ReferenceAnalysis,
             succeeded.Analysis);
-        string visualVerdict = similarity.Score >= PassingScore ? "Passed" : "Failed";
+        string visualVerdict = !similarity.HasSufficientCoverage ? "Inconclusive"
+            : similarity.Score >= PassingScore ? "Passed" : "Failed";
         byte[] content = SerializeReport(
             request,
             referenceArtifactId,
@@ -136,7 +137,7 @@ public sealed class StyleSimilarityCritique : IStyleSimilarityCritique
             }
             string metadata = JsonSerializer.Serialize(new
             {
-                schemaVersion = 1,
+                schemaVersion = 2,
                 styleProfileRevisionId = request.StyleProfile.RevisionId.ToString(),
                 renderArtifactId = request.RenderArtifact.ArtifactId.ToString(),
                 renderSha256 = request.RenderArtifact.Sha256,
@@ -226,7 +227,7 @@ public sealed class StyleSimilarityCritique : IStyleSimilarityCritique
         string visualVerdict) =>
         JsonSerializer.SerializeToUtf8Bytes(new
         {
-            schemaVersion = 1,
+            schemaVersion = 2,
             referenceArtifact = new { id = referenceArtifactId.ToString(), sha256 = referenceSha256 },
             renderedArtifact = new { id = request.RenderArtifact.ArtifactId.ToString(), sha256 = request.RenderArtifact.Sha256 },
             styleProfile = new
@@ -272,9 +273,10 @@ public sealed class StyleSimilarityCritique : IStyleSimilarityCritique
                         result.ShotDuration.UnmatchedShotCount
                     }
                 },
-                transitions = result.Transitions.Status == StyleSimilarityMetricStatus.Measured
-                    ? Match(result.Transitions)
-                    : Skipped(result.Transitions.SkipReason),
+                hardCutBoundaries = result.HardCutBoundaries.Status == StyleSimilarityMetricStatus.Measured
+                    ? Match(result.HardCutBoundaries)
+                    : Skipped(result.HardCutBoundaries.SkipReason),
+                transitions = Skipped(result.Transitions.SkipReason),
                 motion = result.Motion.Status == StyleSimilarityMetricStatus.Measured
                     ? Match(result.Motion)
                     : Skipped(result.Motion.SkipReason),

@@ -1,12 +1,34 @@
 using VideoFactory.VideoProduction.Application.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Infrastructure.StyleProfiles;
+using VideoFactory.VideoProduction.Application.Media;
+using VideoFactory.VideoProduction.Domain.Media;
 
 namespace VideoFactory.VideoProduction.UnitTests.StyleProfiles;
 
 public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
 {
     private const string PinnedSchemaSha256 = "cba68e7557b43bff16485a1a14f326328decabaa811f55b3d6dd025e6d3eb265";
+    [Fact]
+    public async Task RejectsExcessiveDurationBeforeOpeningMcpSession()
+    {
+        using var workspace = new TemporaryWorkspace();
+        var factory = new FakeMimicMcpSessionFactory(new FakeMimicMcpSession([]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(ValidOptions(workspace.Path), factory,
+            mediaProbe: new DurationProbe());
+
+        ReferenceStyleStructureResult result = await sut.AnalyzeAsync(new(workspace.VideoPath), CancellationToken.None);
+
+        Assert.Equal("analysis.mimic_duration_limit", Assert.IsType<ReferenceStyleStructureResult.Failed>(result).ErrorCode);
+        Assert.Equal(0, factory.CreateCount);
+    }
+
+    private sealed class DurationProbe : IMediaProbe
+    {
+        public Task<MediaProbeResult> ProbeAsync(ProbeRequest request, CancellationToken cancellationToken) =>
+            Task.FromResult(MediaProbeResult.Succeeded(new MediaMetadata("mp4", 3_600_000_000,
+                [new VideoStreamMetadata(0, "h264", 360, 640, null, false, 0)], [])));
+    }
     private const string ValidResultText = """
         {
           "styleSpec": {
@@ -51,7 +73,7 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
     public async Task PublicAdapterRejectsUnpinnedMimicPackageBytes()
     {
         using var workspace = new TemporaryWorkspace();
-        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(ValidOptions(workspace.Path));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(ValidOptions(workspace.Path), new DurationProbe());
 
         ReferenceStyleStructureResult result = await sut.AnalyzeAsync(
             new ReferenceStyleStructureRequest(workspace.VideoPath),
@@ -376,6 +398,30 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
         Assert.Equal("analysis.mimic_unknown_result", timeout.ErrorCode);
         Assert.Equal(1, session.CallCount);
         Assert.Equal(1, session.DisposeCount);
+    }
+
+    [Fact]
+    public async Task RuntimeWorkspaceLimitAfterToolStartIsUnknownAndCleansPartialFilesWithoutRetry()
+    {
+        using var workspace = new TemporaryWorkspace();
+        var session = new FakeMimicMcpSession(
+            [new MimicMcpTool("analyze_reference", PinnedSchemaSha256)],
+            call: async cancellationToken =>
+            {
+                string directory = Assert.Single(Directory.GetDirectories(workspace.Path, "mimic-*"));
+                await File.WriteAllBytesAsync(Path.Combine(directory, "partial.bin"), new byte[16], cancellationToken);
+                await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+                throw new InvalidOperationException("Unreachable.");
+            });
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(
+            ValidOptions(workspace.Path) with { MaxWorkspaceBytes = 8 }, new FakeMimicMcpSessionFactory(session));
+
+        ReferenceStyleStructureResult result = await sut.AnalyzeAsync(new(workspace.VideoPath), CancellationToken.None);
+
+        Assert.Equal("analysis.mimic_workspace_budget_exceeded", Assert.IsType<ReferenceStyleStructureResult.UnknownResult>(result).ErrorCode);
+        Assert.Equal(1, session.CallCount);
+        Assert.Equal(1, session.DisposeCount);
+        Assert.Empty(Directory.GetDirectories(workspace.Path, "mimic-*"));
     }
 
     [Fact]

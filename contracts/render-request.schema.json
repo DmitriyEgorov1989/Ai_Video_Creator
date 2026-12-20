@@ -26,6 +26,7 @@
     },
     "v2": {
       "type": "object", "additionalProperties": false,
+      "allOf": [{ "properties": { "plan": { "type": "object", "properties": { "audio": { "type": "object", "properties": { "musicAssetId": { "type": "null" }, "musicGain": { "type": "null" }, "ducking": { "type": "null" } } } } } } }],
       "required": ["schemaVersion", "jobId", "variantId", "plan", "assets", "outputPath", "encoding"],
       "properties": {
         "schemaVersion": { "const": 2 },

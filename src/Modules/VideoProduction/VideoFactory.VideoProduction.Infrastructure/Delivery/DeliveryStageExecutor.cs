@@ -188,12 +188,16 @@ public sealed class DeliveryStageExecutor : IJobStageExecutor
                 finalArtifact.ArtifactId,
                 recipientId,
                 result.RemoteMessageId,
-                uploadEvidenceMatches ? "succeeded" : result.IsSuccess ? "evidence-mismatch" : "failed",
+                result.Outcome == VideoDeliveryOutcome.UnknownResult ? "sending"
+                    : uploadEvidenceMatches ? "succeeded" : result.IsSuccess ? "evidence-mismatch" : "failed",
                 result.ErrorCode,
                 result.ErrorMessage,
                 result.UploadedSha256,
                 result.UploadedSizeBytes),
             persistenceCts.Token);
+        if (result.Outcome == VideoDeliveryOutcome.UnknownResult)
+            return StageExecutionResult.Permanent("delivery.unknown_result",
+                $"DeliveryUncertain: {result.ErrorMessage} Automatic resend is blocked; owner reconciliation is required.");
         if (result.IsSuccess && !uploadEvidenceMatches)
             return StageExecutionResult.Permanent(
                 "delivery.upload_evidence_mismatch",

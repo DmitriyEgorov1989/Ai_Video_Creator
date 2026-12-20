@@ -17,7 +17,9 @@ public enum StyleSimilaritySkipReason
     /// <summary>Необходимое измерение отсутствует в результате.</summary>
     RenderedMetricUnavailable,
     /// <summary>Данных недостаточно для корректного сопоставления.</summary>
-    InsufficientComparableData
+    InsufficientComparableData,
+    /// <summary>Анализатор не измеряет вид, длительность и направление перехода.</summary>
+    TransitionEffectsUnavailable
 }
 
 /// <summary>Содержит результат сравнения границ сцен.</summary>
@@ -91,12 +93,12 @@ public sealed record StyleSimilarityBpmMetric(
     decimal? AbsoluteError,
     StyleSimilaritySkipReason? SkipReason);
 
-/// <summary>Представляет детерминированный результат Style Similarity V1.</summary>
-/// <param name="Score">Итог от <c>0</c> до <c>100</c> по фиксированному denominator всех метрик.</param>
+/// <summary>Представляет детерминированный результат Style Similarity V2.</summary>
+/// <param name="Score">Итог от <c>0</c> до <c>100</c> только по измеренным метрикам; полнота учитывается отдельно.</param>
 /// <param name="CoverageFraction">Доля измеренных метрик.</param>
 /// <param name="CutTiming">Сравнение границ сцен.</param>
 /// <param name="ShotDuration">Сравнение длительностей сцен.</param>
-/// <param name="Transitions">Сравнение hard-cut переходов.</param>
+/// <param name="HardCutBoundaries">Доля сопоставленных границ сцен без оценки эффектов перехода.</param>
 /// <param name="Motion">Сравнение грубых категорий движения.</param>
 /// <param name="Captions">Сравнение caption bbox.</param>
 /// <param name="BeatsPerMinute">Сравнение BPM.</param>
@@ -105,17 +107,28 @@ public sealed record StyleSimilarityResult(
     decimal CoverageFraction,
     StyleSimilarityCutTiming CutTiming,
     StyleSimilarityShotDuration ShotDuration,
-    StyleSimilarityMatchMetric Transitions,
+    StyleSimilarityMatchMetric HardCutBoundaries,
     StyleSimilarityMatchMetric Motion,
     StyleSimilarityCaptionMetric Captions,
-    StyleSimilarityBpmMetric BeatsPerMinute);
+    StyleSimilarityBpmMetric BeatsPerMinute)
+{
+    /// <summary>Вид, длительность и направление переходов не измеряются текущим анализатором.</summary>
+    public StyleSimilarityMatchMetric Transitions => new(StyleSimilarityMetricStatus.Skipped,
+        0m, null, 0, 0, StyleSimilaritySkipReason.TransitionEffectsUnavailable);
+
+    /// <summary>Данных достаточно только при измеренных границах, длительностях и движении; BPM и OCR необязательны.</summary>
+    public bool HasSufficientCoverage => CutTiming.Status == StyleSimilarityMetricStatus.Measured
+        && ShotDuration.Status == StyleSimilarityMetricStatus.Measured
+        && HardCutBoundaries.Status == StyleSimilarityMetricStatus.Measured
+        && Motion.Status == StyleSimilarityMetricStatus.Measured;
+}
 
 /// <summary>Детерминированно сравнивает owned-измерения эталона и результата.</summary>
 public static class StyleSimilarityCalculator
 {
-    private const int MetricCount = 6;
+    private const int MetricCount = 7;
 
-    /// <summary>Рассчитывает Style Similarity V1 без обращения к внешним системам.</summary>
+    /// <summary>Рассчитывает Style Similarity V2 без обращения к внешним системам.</summary>
     /// <param name="reference">Измерения эталона; <see langword="null" /> недопустимы.</param>
     /// <param name="rendered">Измерения результата; <see langword="null" /> недопустимы.</param>
     /// <returns>Нормализованные метрики и итоговый балл.</returns>
@@ -172,7 +185,7 @@ public static class StyleSimilarityCalculator
             + (bpm.Status == StyleSimilarityMetricStatus.Measured ? 1 : 0);
 
         return new StyleSimilarityResult(
-            Round(scores.Sum() / MetricCount * 100m),
+            measuredCount == 0 ? 0m : Round(scores.Sum() / measuredCount * 100m),
             Round(measuredCount / (decimal)MetricCount),
             cutTiming,
             shotDuration,

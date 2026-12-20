@@ -171,6 +171,7 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
             from={v6Transition.boundaryFrame - v6Transition.durationFrames}
             durationInFrames={v6Transition.durationFrames}
           >
+            {/* projectionVersion 1 previews the first incoming frame; playback starts at the boundary. */}
             <Freeze frame={0}>
               <OffthreadVideo
                 src={incomingSource.path}

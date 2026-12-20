@@ -13,6 +13,42 @@ namespace VideoFactory.Bot.Tests.Telegram;
 
 public sealed class TelegramDownloaderReliabilityTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task LostUploadResponseIsUnknownRatherThanConfirmedFailure(bool cancelled)
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(path, [1, 2, 3]);
+            LostResponse transport = new(cancelled);
+            using HttpClient http = new(transport);
+            TelegramVideoDelivery delivery = new(new TelegramBotClient(new TelegramBotClientOptions("123456:synthetic-token"), http));
+            VideoDeliveryResult result = await delivery.SendAsync(
+                new VideoDeliveryRequest(JobId.New(), VariantId.New(), path, "Готово", 123456), CancellationToken.None);
+
+            Assert.False(result.IsSuccess);
+            Assert.Equal(VideoDeliveryOutcome.UnknownResult, result.Outcome);
+            Assert.Equal("delivery.unknown_result", result.ErrorCode);
+            Assert.Contains("lost upload response", result.ErrorMessage);
+            Assert.Equal(1, transport.Calls);
+        }
+        finally { File.Delete(path); }
+    }
+
+    private sealed class LostResponse(bool cancelled) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            Calls++;
+            await request.Content!.CopyToAsync(Stream.Null, token);
+            if (cancelled) throw new TaskCanceledException("lost upload response");
+            throw new HttpRequestException("lost upload response");
+        }
+    }
+
     [Fact]
     public async Task DeliverySendsBytesWhoseHashMatchesFinalArtifact()
     {
@@ -53,6 +89,7 @@ public sealed class TelegramDownloaderReliabilityTests
             TelegramVideoDelivery delivery = new(new TelegramBotClient(new TelegramBotClientOptions("123456:synthetic-token"), http));
             VideoDeliveryResult result = await delivery.SendAsync(new VideoDeliveryRequest(JobId.New(), VariantId.New(), path, "Готово", 123456), CancellationToken.None);
             Assert.False(result.IsSuccess);
+            Assert.Equal(VideoDeliveryOutcome.ConfirmedFailure, result.Outcome);
             Assert.Equal("telegram.api_403", result.ErrorCode);
             Assert.Equal("original Telegram diagnostic", result.ErrorMessage);
         }

@@ -14,8 +14,10 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Reliability;
 
 public sealed class DeliveryUncertainRecoveryTests
 {
-    [Fact]
-    public async Task CrashAfterSuccessfulSendBeforeReceiptCompletionRecoversWithoutSecondSend()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UncertainSendRecoversWithoutSecondSend(bool lostResponse)
     {
         string root = Path.Combine(Path.GetTempPath(), $"delivery-uncertain-{Guid.NewGuid():N}");
         Directory.CreateDirectory(Path.Combine(root, "final"));
@@ -50,10 +52,10 @@ public sealed class DeliveryUncertainRecoveryTests
             await SeedIdentityAsync(connectionString, jobId, variantId, final);
 
             IArtifactStore artifacts = new ArtifactSet([render, qa, final, manifest]);
-            RecordingDelivery transport = new(finalHash, finalBytes.Length);
+            RecordingDelivery transport = new(finalHash, finalBytes.Length, lostResponse);
             SqliteDeliveryReceiptStore receipts = new(connectionString);
             DeliveryStageExecutor interrupted = new(
-                artifacts, transport, new CrashOnCompleteStore(receipts), root, 123456);
+                artifacts, transport, lostResponse ? receipts : new CrashOnCompleteStore(receipts), root, 123456);
             JobCreationRecord job = new(
                 jobId,
                 variantId,
@@ -61,8 +63,16 @@ public sealed class DeliveryUncertainRecoveryTests
                 JobProgress.Restore(JobStatus.Running, ProductionStage.Delivery, ProductionMode.Fast, ProductionMode.Fast, null),
                 null);
 
-            await Assert.ThrowsAsync<SimulatedCrashException>(
-                () => interrupted.ExecuteAsync(job, CancellationToken.None));
+            if (lostResponse)
+            {
+                StageExecutionResult first = await interrupted.ExecuteAsync(job, CancellationToken.None);
+                Assert.Equal(StageExecutionKind.Permanent, first.Kind);
+                Assert.Equal("delivery.unknown_result", first.ErrorCode);
+                Assert.True(await receipts.HasUncertainAsync(jobId, variantId, final.ArtifactId, 123456, CancellationToken.None));
+            }
+            else
+                await Assert.ThrowsAsync<SimulatedCrashException>(
+                    () => interrupted.ExecuteAsync(job, CancellationToken.None));
             DeliveryStageExecutor recovered = new(artifacts, transport, new SqliteDeliveryReceiptStore(connectionString), root, 123456);
 
             StageExecutionResult result = await recovered.ExecuteAsync(job, CancellationToken.None);
@@ -146,14 +156,15 @@ public sealed class DeliveryUncertainRecoveryTests
             inner.HasUncertainAsync(jobId, variantId, artifactId, recipientId, cancellationToken);
     }
 
-    private sealed class RecordingDelivery(string hash, long size) : IVideoDelivery
+    private sealed class RecordingDelivery(string hash, long size, bool lostResponse) : IVideoDelivery
     {
         public int Calls { get; private set; }
 
         public Task<VideoDeliveryResult> SendAsync(VideoDeliveryRequest request, CancellationToken cancellationToken)
         {
             Calls++;
-            return Task.FromResult(VideoDeliveryResult.Succeeded("message-1", hash, size));
+            return Task.FromResult(lostResponse ? VideoDeliveryResult.Unknown("lost response")
+                : VideoDeliveryResult.Succeeded("message-1", hash, size));
         }
     }
 

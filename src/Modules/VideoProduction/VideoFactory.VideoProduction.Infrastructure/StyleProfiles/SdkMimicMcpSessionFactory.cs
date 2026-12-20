@@ -23,7 +23,7 @@ internal sealed class SdkMimicMcpSessionFactory : IMimicMcpSessionFactory
             Arguments = [options.ServerEntryPath],
             WorkingDirectory = workingDirectory,
             InheritEnvironmentVariables = false,
-            EnvironmentVariables = CreateEnvironment(),
+            EnvironmentVariables = CreateEnvironment(workingDirectory),
             ShutdownTimeout = options.ShutdownTimeout
         });
         McpClient client = await McpClient.CreateAsync(
@@ -42,7 +42,7 @@ internal sealed class SdkMimicMcpSessionFactory : IMimicMcpSessionFactory
         return new SdkMimicMcpSession(client);
     }
 
-    private static Dictionary<string, string?> CreateEnvironment()
+    private static Dictionary<string, string?> CreateEnvironment(string workingDirectory)
     {
         string[] allowedNames =
         [
@@ -55,6 +55,10 @@ internal sealed class SdkMimicMcpSessionFactory : IMimicMcpSessionFactory
             string? value = Environment.GetEnvironmentVariable(name);
             if (!string.IsNullOrEmpty(value)) environment[name] = value;
         }
+        // Временные файлы Node и дочерних инструментов должны попадать под runtime budget.
+        environment["TEMP"] = workingDirectory;
+        environment["TMP"] = workingDirectory;
+        environment["TMPDIR"] = workingDirectory;
         return environment;
     }
 

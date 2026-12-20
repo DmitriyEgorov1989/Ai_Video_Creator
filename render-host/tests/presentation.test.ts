@@ -78,7 +78,7 @@ test("maps transitions to distinct bounded frame-driven presentation", () => {
   assert.notDeepEqual(fade, wipe);
 });
 
-test("crossfades outgoing and incoming clips only before a V6 boundary", () => {
+test("blends outgoing clip and frozen incoming preview only before a V6 boundary", () => {
   const transition = { boundaryFrame: 30, kind: "dissolve", durationFrames: 6, direction: "none" } as const;
 
   assert.equal(transitionPresentationV6(transition, 0), null);

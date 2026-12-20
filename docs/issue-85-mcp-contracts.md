@@ -41,3 +41,44 @@ result. The report records the analyzer identity and `style-similarity-threshold
 
 SQLite migration 23 widens immutable style profile revisions from schema versions 1/2
 to 1/2/3 without modifying existing JSON, fingerprints or active selections.
+
+## Уточнения по ревью #97 и #99
+
+Новые отчёты создаются по `contracts/style-similarity.v2.schema.json` с
+`style-similarity-thresholds.v2`; схема и семантика исторических V1 сохранены.
+В V2 семь метрик: `cutTiming`, `shotDuration`, `hardCutBoundaries`, `transitions`,
+`motion`, `captions`, `bpm`. Балл — среднее только измеренных метрик, умноженное
+на 100; пропущенные измерения баллов не добавляют. Полнота — число измеренных
+метрик, делённое на 7. Для содержательного вывода обязательны измеренные
+`cutTiming`, `shotDuration`, `hardCutBoundaries` и `motion`; иначе результат
+`Inconclusive` независимо от балла. При достаточных данных порог `Passed` —
+70 баллов из 100, ниже — `Failed`.
+
+Например, одинаковые ролики с речью без BPM и OCR имеют 100 баллов по четырём
+измеренным метрикам и полноту `4/7`, а один кадроплан без измеримого движения —
+`Inconclusive`. `hardCutBoundaries` сравнивает долю сопоставленных границ;
+`transitions` всегда `Skipped / TransitionEffectsUnavailable`: вид, длительность
+и направление переходов не измеряются. Одинаковое число сцен не подтверждает
+совпадение эффектов перехода.
+
+`Edit Plan V6 / projectionVersion=1` явно сохраняет ограничение MVP:
+
+- `cut` переключает сцены на `boundaryFrame`;
+- `dissolve` смешивает движущуюся исходящую сцену с зафиксированным первым
+  кадром входящей сцены;
+- `fade` гасит исходящую сцену до чёрного и проявляет тот же зафиксированный кадр;
+- `wipe` открывает тот же зафиксированный кадр в заданном направлении;
+- предварительный показ занимает `[boundaryFrame-durationFrames, boundaryFrame)`;
+  на границе начинается воспроизведение входящей сцены с её первого кадра.
+  Звук следует монтажному таймлайну, без перекрытия сцен.
+
+Это не переход между двумя одновременно движущимися сценами. Проверка
+`render-host/scripts/smoke-render.ts` использует движущуюся белую полосу:
+для трёх мягких переходов проверяются кадры 10, 11, 12 и 14 при границе
+12 кадров и частоте 30 кадров в секунду. Полоса остаётся на начальной позиции
+до границы включительно и движется после неё. Проверка владельцем визуального
+качества остаётся отдельной от `TechnicalCorrectness`.
+
+`Render Request V2` отклоняет ненулевые `musicAssetId`, `musicGain` и `ducking`
+до рендера; схема, `validateRenderRequest` и `validateRenderExecution`
+согласованы по этому ограничению. `null` и отсутствие этих полей допустимы.

@@ -90,6 +90,38 @@ assert.ok(v6FirstPixel[0] > v6FirstPixel[2] * 2, `Expected no transition on fram
 assert.ok(v6TransitionPixel[0] > 30 && v6TransitionPixel[2] > 30, `Expected outgoing/incoming transition mix, got ${v6TransitionPixel.join(",")}`);
 assert.ok(v6IncomingPixel[2] > v6IncomingPixel[0] * 2, `Expected incoming clip after transition, got ${v6IncomingPixel.join(",")}`);
 
+// V6 projectionVersion 1 previews a frozen incoming first frame, then starts playback at the boundary.
+// A moving white stripe distinguishes this documented preview from a two-moving-clip crossfade.
+const motionSource = join(directory, "moving-stripe.mp4");
+await execFileAsync("ffmpeg", ["-y", "-f", "lavfi", "-i", "color=c=blue:s=320x568:r=30:d=1", "-f", "lavfi", "-i", "sine=frequency=880:sample_rate=48000:duration=1",
+  "-vf", "format=rgb24,geq=r='if(lt(abs(X-(40+N*8)),8),255,0)':g='if(lt(abs(X-(40+N*8)),8),255,0)':b=255,format=yuv420p",
+  "-shortest", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", motionSource]);
+assert.ok((await readPixel(motionSource, 0, "crop=8:8:36:96"))[1] > 200, "Motion fixture must start with a white stripe at x=40");
+assert.ok((await readPixel(motionSource, 4 / 30, "crop=8:8:36:96"))[1] < 30, "Motion fixture stripe must move away by frame 4");
+for (const kind of ["dissolve", "fade", "wipe"] as const) {
+  const motionRequest = createV6Request();
+  assert.equal(motionRequest.schemaVersion, 2);
+  const motionPlan = motionRequest.plan as EditPlanV6;
+  motionRequest.outputPath = join(directory, `style-v6-motion-${kind}.mp4`);
+  motionRequest.assets[1] = {sourceAssetId: "master-2", videoPath: motionSource, audioPath: motionSource, frameRate: {numerator: 30, denominator: 1}};
+  motionPlan.styleExecution.transitions = [{boundaryFrame: 12, kind, durationFrames: 6, direction: kind === "wipe" ? "left" : "none"}];
+  motionPlan.captions.words = [];
+  motionPlan.styleExecution.captionTokens = [];
+  motionPlan.presentation.captions = {layout: "None", preset: "none"};
+  for (const shot of motionPlan.styleExecution.shots) {
+    shot.motionPreset = "static";
+    shot.motionKeyframes = [shot.output.startFrame, shot.output.endFrame - 1].map((outputFrame) => ({outputFrame, scale: 1, panX: 0, panY: 0, easing: "linear"}));
+  }
+  await renderRequest(motionRequest);
+  await verifyMp4(motionRequest, 0.8);
+  for (const frame of [10, 11, 12]) {
+    const pixel = await readPixel(motionRequest.outputPath, frame / 30, "crop=20:20:125:320");
+    assert.ok(pixel[1] > 100, `${kind}: expected frozen incoming stripe at frame ${frame}, got ${pixel.join(",")}`);
+  }
+  const movingPixel = await readPixel(motionRequest.outputPath, 14 / 30, "crop=20:20:125:320");
+  assert.ok(movingPixel[1] < 30, `${kind}: incoming stripe must move after boundary, got ${movingPixel.join(",")}`);
+}
+
 for (let index = 1; index < presentationPixels.length; index += 1) {
   const difference = presentationPixels[index].reduce(
     (total, value, channel) => total + Math.abs(value - presentationPixels[0][channel]),
@@ -97,7 +129,7 @@ for (let index = 1; index < presentationPixels.length; index += 1) {
   );
   assert.ok(difference > 20, `Expected ${presentationCases[index].transition} pixels to differ from Cut, got delta ${difference}`);
 }
-console.error(`Smoke render completed: ${2 + presentationCases.length} verified MP4 outputs in ${directory}`);
+console.error(`Smoke render completed: ${5 + presentationCases.length} verified MP4 outputs in ${directory}`);
 
 function createPresentationRequest(smokeCase: {
   name: string;
@@ -228,9 +260,9 @@ async function bandVolume(path: string, start: number, duration: number, frequen
   return Number(match[1]);
 }
 
-async function readPixel(path: string, seconds: number): Promise<Buffer> {
+async function readPixel(path: string, seconds: number, crop?: string): Promise<Buffer> {
   return await new Promise((resolvePixel, reject) => {
-    const process = spawn("ffmpeg", ["-v", "error", "-ss", String(seconds), "-i", path, "-vf", "scale=1:1", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], { stdio: ["ignore", "pipe", "pipe"] });
+    const process = spawn("ffmpeg", ["-v", "error", "-ss", String(seconds), "-i", path, "-vf", crop ? `${crop},scale=1:1` : "scale=1:1", "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"], { stdio: ["ignore", "pipe", "pipe"] });
     const outputChunks: Buffer[] = [];
     const errorChunks: Buffer[] = [];
     process.stdout.on("data", (chunk: Buffer) => outputChunks.push(chunk));

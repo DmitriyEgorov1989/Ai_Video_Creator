@@ -104,6 +104,13 @@ test("accepts a V2 render request with source-specific video and audio", () => {
   assert.deepEqual(validateRenderRequest(validRenderV2Request()), []);
 });
 
+test("rejects unsupported music in Render Request V2 before execution", () => {
+  const request = validRenderV2Request();
+  (request.plan as any).audio.musicAssetId = "master-2";
+  assert.ok(validateRenderRequest(request).some((item) => item.code === "music_unsupported"));
+  assert.ok(validateRenderExecution(request as unknown as RenderRequest).some((item) => item.code === "music_unsupported"));
+});
+
 test("accepts Edit Plan V4 only with the complete skill audit", () => {
   const request = validRenderV2Request();
   const plan = request.plan as Record<string, unknown>;

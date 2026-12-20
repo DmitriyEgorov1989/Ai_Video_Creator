@@ -1,5 +1,5 @@
 const { spawn } = require("node:child_process");
-const { writeFileSync } = require("node:fs");
+const { writeFileSync, appendFileSync } = require("node:fs");
 const path = require("node:path");
 const { createInterface } = require("node:readline");
 
@@ -18,6 +18,11 @@ lines.on("line", (line) => {
   }
 
   if (request.method === "tools/list") {
+    const temporaryDirectory = require("node:os").tmpdir();
+    // Refuse to create fixture files outside its owned workspace.
+    if (path.resolve(temporaryDirectory) === path.resolve(process.cwd())) {
+      setInterval(() => appendFileSync(path.join(temporaryDirectory, "partial.bin"), Buffer.alloc(8192)), 20);
+    }
     const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
       stdio: "ignore",
       windowsHide: true,

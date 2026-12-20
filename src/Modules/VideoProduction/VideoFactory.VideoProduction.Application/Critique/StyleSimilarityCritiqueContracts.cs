@@ -17,7 +17,7 @@ public sealed record StyleSimilarityCritiqueRequest(
     ArtifactRecord RenderArtifact,
     string RenderFilePath);
 
-/// <summary>Представляет типизированный итог оценки и публикации Style Similarity V1.</summary>
+/// <summary>Представляет типизированный итог оценки и публикации Style Similarity.</summary>
 public abstract record StyleSimilarityCritiqueResult
 {
     private StyleSimilarityCritiqueResult()
@@ -28,7 +28,7 @@ public abstract record StyleSimilarityCritiqueResult
     /// <param name="ArtifactId">Идентификатор отчёта.</param>
     /// <param name="Sha256">SHA-256 опубликованного JSON.</param>
     /// <param name="Score">Итоговый балл от <c>0</c> до <c>100</c>.</param>
-    /// <param name="VisualQualityVerdict">Отдельный визуальный verdict, не влияющий на TechnicalCorrectness.</param>
+    /// <param name="VisualQualityVerdict">Отдельный визуальный итог Passed, Failed или Inconclusive при недостатке данных; не влияет на TechnicalCorrectness.</param>
     public sealed record Published(
         ArtifactId ArtifactId,
         string Sha256,
@@ -46,7 +46,7 @@ public abstract record StyleSimilarityCritiqueResult
     public sealed record Cancelled(string ErrorCode, string ErrorMessage) : StyleSimilarityCritiqueResult;
 }
 
-/// <summary>Анализирует render-output и атомарно публикует Style Similarity V1.</summary>
+/// <summary>Анализирует render-output и атомарно публикует Style Similarity.</summary>
 public interface IStyleSimilarityCritique
 {
     /// <summary>Оценивает сходство результата с зафиксированным эталоном профиля.</summary>

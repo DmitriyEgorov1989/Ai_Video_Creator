@@ -18,8 +18,8 @@ async function loadJson(fileName: string): Promise<any> {
 function similaritySemantics(value: any): string[] {
   const metrics = Object.values(value.metrics) as any[];
   const measured = metrics.filter((metric) => metric.status === "Measured");
-  const expectedCoverage = measured.length / 6;
-  const expectedScore = measured.reduce((sum, metric) => sum + metric.scoreFraction, 0) / 6 * 100;
+  const expectedCoverage = measured.length / (value.schemaVersion === 2 ? 7 : 6);
+  const expectedScore = measured.reduce((sum, metric) => sum + metric.scoreFraction, 0) / (value.schemaVersion === 2 ? measured.length || 1 : 6) * 100;
   const issues: string[] = [];
   if (Math.abs(value.coverageFraction - expectedCoverage) > 1e-12) issues.push("coverageFraction");
   if (Math.abs(value.score - expectedScore) > 1e-12) issues.push("score");
@@ -29,6 +29,32 @@ function similaritySemantics(value: any): string[] {
   }
   return issues;
 }
+
+test("Style Similarity V2 separates applicable quality, coverage and unavailable transition effects", async () => {
+  const ajv = new Ajv2020({allErrors: true});
+  ajv.addSchema(await loadJson("style-similarity.v1.schema.json"));
+  const validate = ajv.compile(await loadJson("style-similarity.v2.schema.json"));
+  const report = await loadJson("fixtures/style-similarity.v1.positive.json");
+  report.schemaVersion = 2;
+  report.thresholdsVersion = "style-similarity-thresholds.v2";
+  report.metrics.hardCutBoundaries = report.metrics.transitions;
+  report.metrics.transitions = {status: "Skipped", reason: "TransitionEffectsUnavailable"};
+  report.metrics.captions = {status: "Skipped", reason: "ReferenceMetricUnavailable"};
+  report.metrics.bpm = {status: "Skipped", reason: "ReferenceMetricUnavailable"};
+  for (const name of ["cutTiming", "shotDuration", "hardCutBoundaries", "motion"]) report.metrics[name].scoreFraction = 1;
+  report.score = 100;
+  report.coverageFraction = 0.571428571429;
+  assert.equal(validate(report), true, JSON.stringify(validate.errors));
+  assert.deepEqual(similaritySemantics(report), []);
+  const unsupported = structuredClone(report);
+  unsupported.metrics.transitions = {status: "Measured", scoreFraction: 1, measurement: {matchFraction: 1, matchedCount: 1, comparedCount: 1}};
+  assert.equal(validate(unsupported), false);
+  const missing = structuredClone(report);
+  delete missing.metrics.hardCutBoundaries;
+  assert.equal(validate(missing), false);
+  report.score = 99;
+  assert.ok(similaritySemantics(report).includes("score"));
+});
 
 test("Edit Plan V6 schema accepts closed frame-only style execution", async () => {
   const schema = await loadJson("edit-plan.v6.schema.json");
@@ -74,6 +100,8 @@ test("Render Request V2 accepts Edit Plan V3 through V6", async () => {
   };
 
   assert.equal(validate(request), true, JSON.stringify(validate.errors));
+  request.plan.audio.musicAssetId = "master-1";
+  assert.equal(validate(request), false, "Render Request V2 cannot execute musicAssetId");
 });
 
 test("Style Similarity V1 schema and arithmetic semantics reject invalid fixtures", async () => {

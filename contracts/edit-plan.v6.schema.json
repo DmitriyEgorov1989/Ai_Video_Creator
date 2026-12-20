@@ -143,7 +143,7 @@
           "minItems": 1,
           "items": { "$ref": "#/$defs/shot" }
         },
-        "transitions": { "type": "array", "items": { "$ref": "#/$defs/transition" } },
+        "transitions": { "description": "projectionVersion 1: cut switches directly at boundaryFrame. dissolve, fade and wipe preview the incoming first source frame frozen over [boundaryFrame-durationFrames, boundaryFrame); playback starts from that same source frame at boundaryFrame. This is not a two-moving-clip crossfade. Outgoing playback continues during the preview. Audio follows the clip timeline without overlap.", "type": "array", "items": { "$ref": "#/$defs/transition" } },
         "captionTokens": { "type": "array", "items": { "$ref": "#/$defs/captionToken" } },
         "fallbackReasons": { "type": "array", "items": { "$ref": "#/$defs/reason" } }
       }

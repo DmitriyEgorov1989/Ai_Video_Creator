@@ -7,6 +7,33 @@ namespace VideoFactory.VideoProduction.UnitTests.StyleProfiles;
 public sealed class StyleSimilarityContractValidatorTests
 {
     [Theory]
+    [InlineData(false, "Passed", null)]
+    [InlineData(true, "Inconclusive", null)]
+    [InlineData(true, "Passed", "style_similarity.verdict_mismatch")]
+    public void V2RequiresStructuralAndMotionCoverageBeforeVerdict(bool missingMotion, string verdict, string? expectedCode)
+    {
+        JsonObject document = JsonNode.Parse(ReadFixtureText("style-similarity.v1.positive.json"))!.AsObject();
+        JsonObject metrics = document["metrics"]!.AsObject();
+        metrics["hardCutBoundaries"] = metrics["transitions"]!.DeepClone();
+        metrics["transitions"] = new JsonObject { ["status"] = "Skipped", ["reason"] = "TransitionEffectsUnavailable" };
+        metrics["captions"] = new JsonObject { ["status"] = "Skipped", ["reason"] = "ReferenceMetricUnavailable" };
+        metrics["bpm"] = new JsonObject { ["status"] = "Skipped", ["reason"] = "ReferenceMetricUnavailable" };
+        foreach (string name in new[] { "cutTiming", "shotDuration", "hardCutBoundaries", "motion" })
+            metrics[name]!["scoreFraction"] = 1;
+        if (missingMotion) metrics["motion"] = new JsonObject { ["status"] = "Skipped", ["reason"] = "InsufficientComparableData" };
+        document["schemaVersion"] = 2;
+        document["score"] = 100;
+        document["coverageFraction"] = missingMotion ? 0.428571428571m : 0.571428571429m;
+        document["visualQuality"]!["verdict"] = verdict;
+        using JsonDocument parsed = JsonDocument.Parse(document.ToJsonString());
+
+        IReadOnlyList<ValidationIssue> issues = StyleSimilarityContractValidator.ValidateSemantics(parsed.RootElement);
+
+        if (expectedCode is null) Assert.Empty(issues);
+        else Assert.Contains(issues, issue => issue.Code == expectedCode);
+    }
+
+    [Theory]
     [InlineData("style-similarity.v1.positive.json", 76.666666666667, 1)]
     [InlineData("style-similarity.v1.degraded.json", 35, 1)]
     [InlineData("style-similarity.v1.missing-ocr.json", 58.333333333333, 0.833333333333)]

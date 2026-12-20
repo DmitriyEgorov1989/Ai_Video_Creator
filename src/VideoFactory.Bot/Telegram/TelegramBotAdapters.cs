@@ -198,11 +198,14 @@ public sealed class TelegramVideoDelivery : IVideoDelivery
             return VideoDeliveryResult.Failed("delivery.file_missing", "The delivery file does not exist.");
         }
 
+        bool sending = false;
         try
         {
             await using FileStream stream = new(request.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             using SHA256 sha256 = SHA256.Create();
             await using CryptoStream upload = new(stream, sha256, CryptoStreamMode.Read, leaveOpen: true);
+            cancellationToken.ThrowIfCancellationRequested();
+            sending = true;
             Message message = await bot.SendVideo(
                 request.RecipientId,
                 InputFile.FromStream(upload, Path.GetFileName(request.FilePath)),
@@ -211,10 +214,13 @@ public sealed class TelegramVideoDelivery : IVideoDelivery
             string uploadedSha256 = Convert.ToHexString(sha256.Hash!).ToLowerInvariant();
             return VideoDeliveryResult.Succeeded(message.Id.ToString(), uploadedSha256, stream.Position);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (sending || exception is not OperationCanceledException)
         {
             string code = exception is global::Telegram.Bot.Exceptions.ApiRequestException api
                 ? $"telegram.api_{api.ErrorCode}" : exception.GetType().Name;
+            if (sending && exception is not global::Telegram.Bot.Exceptions.ApiRequestException)
+                return VideoDeliveryResult.Unknown(exception.InnerException is null
+                    ? exception.Message : $"{exception.Message}: {exception.InnerException.Message}");
             return VideoDeliveryResult.Failed(code, exception.Message);
         }
     }

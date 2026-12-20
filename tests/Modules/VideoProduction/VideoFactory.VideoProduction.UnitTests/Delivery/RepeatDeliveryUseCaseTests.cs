@@ -11,6 +11,28 @@ namespace VideoFactory.VideoProduction.UnitTests.Delivery;
 public sealed class RepeatDeliveryUseCaseTests
 {
     [Fact]
+    public async Task UnknownRepeatDeliveryKeepsUncertainReceipt()
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            await File.WriteAllBytesAsync(path, [1, 2, 3]);
+            ReceiptStore receipts = new();
+            RequestStore requests = new();
+            JobId jobId = JobId.New();
+            RepeatDeliveryResult result = await new RepeatDeliveryUseCase(
+                new StateStore(CompletedJob(jobId)), new ArtifactSource(path),
+                new Delivery(unknown: true), requests, receipts)
+                .ExecuteAsync(new RepeatDeliveryCommand(jobId, 123456, 9001), CancellationToken.None);
+
+            Assert.Equal("delivery.unknown_result", Assert.IsType<RepeatDeliveryResult.Rejected>(result).Code);
+            Assert.Equal("sending", receipts.Receipt?.Status);
+            Assert.Equal("sending", requests.Receipt?.Status);
+        }
+        finally { File.Delete(path); }
+    }
+
+    [Fact]
     public async Task SendsVerifiedFinalMp4WithoutRenderingAgain()
     {
         string path = Path.Combine(Path.GetTempPath(), $"repeat-delivery-{Guid.NewGuid():N}.mp4");
@@ -293,7 +315,7 @@ public sealed class RepeatDeliveryUseCaseTests
         }
     }
 
-    private sealed class Delivery(bool mismatch = false, Action? onSend = null) : IVideoDelivery
+    private sealed class Delivery(bool mismatch = false, Action? onSend = null, bool unknown = false) : IVideoDelivery
     {
         public int Calls { get; private set; }
         public byte[] Bytes { get; private set; } = [];
@@ -303,6 +325,7 @@ public sealed class RepeatDeliveryUseCaseTests
             Calls++;
             Bytes = File.ReadAllBytes(request.FilePath);
             onSend?.Invoke();
+            if (unknown) return Task.FromResult(VideoDeliveryResult.Unknown("lost response"));
             return Task.FromResult(VideoDeliveryResult.Succeeded(
                 "message-1", Convert.ToHexStringLower(SHA256.HashData(Bytes)).ToUpperInvariant(), mismatch ? Bytes.LongLength + 1 : Bytes.LongLength));
         }

@@ -45,8 +45,8 @@
 
 - An unresolved Mimic or delivery operation intentionally remains blocked until owner
   reconciliation; there is no blind timeout retry.
-- Workspace size is checked before and after the MCP call. It does not interrupt a running tool
-  at the exact byte where the limit is crossed; the common deadline still bounds process time.
+- Workspace size is checked before and after the MCP call and every 100 milliseconds during
+  session startup and tool execution. The limit is sampled, not an operating-system disk quota.
 - Concurrent requests with the same operation key may observe the conservative unknown-result
   barrier while the first request is still active. This favors duplicate-side-effect prevention
   over availability.
@@ -60,3 +60,32 @@ dotnet run --project src/VideoFactory.Bot -- delivery-reconcile `
 
 For `--resolution=confirmed`, also provide `--message=<remote-message-id>`,
 `--sha256=<uploaded-sha256>`, and `--size=<uploaded-size-bytes>`.
+
+## Уточнения по ревью #96 и #98
+
+`VideoDeliveryResult.Outcome` различает `Confirmed`, `ConfirmedFailure` и
+`UnknownResult`. Потеря ответа транспорта или отмена после начала `SendVideo`
+дают `delivery.unknown_result`, сохраняют receipt в `sending` с диагностикой и
+запрещают автоматический повтор. Подтверждённый отказ API сохраняется как
+`failed`. Существующие сверка SHA-256 отправленного потока, отчёт
+`DeliveryUncertain` и ручная сверка владельцем применяются также к потере ответа
+без остановки приложения и к явной повторной доставке.
+
+Перед запуском MCP адаптер вызывает `IMediaProbe`: превышение
+`MaxReferenceDuration` или отсутствие видеопотока отклоняется до создания сессии.
+Фактические измерения результата по-прежнему проверяются повторно.
+`TEMP`, `TMP`, `TMPDIR` дочернего процесса направлены в уникальный рабочий
+каталог. Превышение `MaxWorkspaceBytes` отменяет текущую операцию, после чего
+SDK завершает дерево процессов. Если вызов инструмента уже начался, результат
+остаётся `UnknownResult`, без автоматического повтора. Частичный результат не
+публикуется. Очистка повторяется при краткой блокировке каталога в пределах
+общего срока; оставшийся каталог `mimic-*` подбирается существующей очисткой
+по `StaleWorkingDirectoryAge`.
+
+Ограничения: опрос каждые 100 миллисекунд допускает превышение между проверками;
+это не файловая песочница и не ограничение памяти процесса. У закреплённого
+`ModelContextProtocol.Core@2.4.1` в `StdioClientTransportOptions` отсутствует
+настройка предельного размера сообщения. Поэтому `MaxOutputBytes` ограничивает
+принятие текста после его материализации SDK, а не пиковую память при чтении
+недоверенного ответа. Этот остаточный риск сохранён явно; смена транспорта или
+введение системной изоляции в эти исправления не входит.

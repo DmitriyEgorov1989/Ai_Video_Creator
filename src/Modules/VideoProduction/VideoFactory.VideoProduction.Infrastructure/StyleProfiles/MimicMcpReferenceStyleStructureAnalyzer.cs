@@ -1,10 +1,12 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
 using VideoFactory.VideoProduction.Application.StyleProfiles;
+using VideoFactory.VideoProduction.Application.Media;
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Timeline;
 
@@ -22,22 +24,27 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
     private readonly IMimicMcpSessionFactory sessionFactory;
     private readonly SemaphoreSlim sessionSlots;
     private readonly bool verifyPackageIntegrity;
+    private readonly IMediaProbe? mediaProbe;
 
     /// <summary>Создаёт ограниченный Mimic MCP adapter с production session factory.</summary>
     /// <param name="options">Доверенная конфигурация запуска; <see langword="null" /> недопустима.</param>
-    public MimicMcpReferenceStyleStructureAnalyzer(MimicMcpAdapterOptions options)
-        : this(options, new SdkMimicMcpSessionFactory(options), verifyPackageIntegrity: true)
+    /// <param name="mediaProbe">Проверка фактических потоков и длительности до запуска Mimic; <see langword="null" /> недопустим.</param>
+    public MimicMcpReferenceStyleStructureAnalyzer(MimicMcpAdapterOptions options, IMediaProbe mediaProbe)
+        : this(options, new SdkMimicMcpSessionFactory(options), verifyPackageIntegrity: true,
+            mediaProbe: mediaProbe ?? throw new ArgumentNullException(nameof(mediaProbe)))
     {
     }
 
     internal MimicMcpReferenceStyleStructureAnalyzer(
         MimicMcpAdapterOptions options,
         IMimicMcpSessionFactory sessionFactory,
-        bool verifyPackageIntegrity = false)
+        bool verifyPackageIntegrity = false,
+        IMediaProbe? mediaProbe = null)
     {
         this.options = options ?? throw new ArgumentNullException(nameof(options));
         this.sessionFactory = sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory));
         this.verifyPackageIntegrity = verifyPackageIntegrity;
+        this.mediaProbe = mediaProbe;
         if (options.Deadline <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options));
         if (options.ShutdownTimeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(options));
         if (options.ShutdownTimeout >= options.Deadline) throw new ArgumentOutOfRangeException(nameof(options));
@@ -55,6 +62,7 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        long startedAt = Stopwatch.GetTimestamp();
         if (!TryValidatePaths(request.FilePath, out string validationCode, out string pathError))
             return Failed(validationCode, pathError);
         try
@@ -70,12 +78,26 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             return Failed("analysis.mimic_workspace_invalid", exception.Message);
         }
         using var deadline = new CancellationTokenSource(options.Deadline - options.ShutdownTimeout);
-        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token);
+        using var budgetExceeded = new CancellationTokenSource();
+        using var monitorStop = new CancellationTokenSource();
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, deadline.Token, budgetExceeded.Token);
+        Task? monitor = null;
         bool entered = false;
         bool toolCallStarted = false;
         string? workingDirectory = null;
         try
         {
+            if (mediaProbe is not null)
+            {
+                MediaProbeResult probe = await mediaProbe.ProbeAsync(
+                    new ProbeRequest(request.FilePath, options.Deadline - options.ShutdownTimeout, 65_536), linked.Token);
+                if (!probe.IsSuccess)
+                    return Failed(probe.ErrorCode ?? "analysis.mimic_probe_failed", probe.ErrorMessage ?? "Reference media probe failed.");
+                if (probe.Metadata!.DurationMicroseconds > options.MaxReferenceDuration.Ticks / 10)
+                    return Failed("analysis.mimic_duration_limit", "Reference duration exceeds the configured limit before Mimic startup.");
+                if (probe.Metadata.VideoStreams.Length == 0)
+                    return Failed("analysis.mimic_video_missing", "Reference does not contain a video stream.");
+            }
             await using FileStream referenceStream = new(
                 request.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024,
                 FileOptions.Asynchronous | FileOptions.SequentialScan);
@@ -88,6 +110,7 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             await sessionSlots.WaitAsync(linked.Token);
             entered = true;
             workingDirectory = CreateWorkingDirectory();
+            monitor = MonitorWorkspaceAsync(budgetExceeded, monitorStop.Token);
             await using IMimicMcpSession session = await sessionFactory.CreateAsync(workingDirectory, linked.Token);
             if (!string.Equals(session.ServerVersion, ExpectedServerVersion, StringComparison.Ordinal))
                 return Failed("analysis.mimic_version_mismatch", $"Expected Mimic {ExpectedServerVersion}, received {session.ServerVersion ?? "unknown"}.");
@@ -127,6 +150,14 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
 
             return ParseResult(call.TextContent[0], referenceSha256);
         }
+        catch (OperationCanceledException) when (budgetExceeded.IsCancellationRequested)
+        {
+            const string code = "analysis.mimic_workspace_budget_exceeded";
+            string message = $"Mimic workspace exceeded the configured {options.MaxWorkspaceBytes} byte limit; session was stopped.";
+            return toolCallStarted
+                ? new ReferenceStyleStructureResult.UnknownResult(code, message)
+                : Failed(code, message);
+        }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return toolCallStarted
@@ -159,14 +190,26 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
         }
         finally
         {
+            monitorStop.Cancel();
+            if (monitor is not null) await monitor;
             if (workingDirectory is not null)
             {
-                try
+                while (true)
                 {
-                    Directory.Delete(workingDirectory, recursive: true);
-                }
-                catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
-                {
+                    try
+                    {
+                        Directory.Delete(workingDirectory, recursive: true);
+                        break;
+                    }
+                    catch (DirectoryNotFoundException) { break; }
+                    catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
+                    {
+                        // Kill дерева процессов возвращается раньше освобождения файловых дескрипторов.
+                        // Не выходим за общий deadline; оставшийся mimic-* подберёт stale cleanup.
+                        TimeSpan remaining = options.Deadline - Stopwatch.GetElapsedTime(startedAt);
+                        if (remaining <= TimeSpan.Zero) break;
+                        await Task.Delay(remaining < TimeSpan.FromMilliseconds(20) ? remaining : TimeSpan.FromMilliseconds(20));
+                    }
                 }
             }
             if (entered) sessionSlots.Release();
@@ -397,6 +440,26 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             if (total > options.MaxWorkspaceBytes) return true;
         }
         return false;
+    }
+
+    private async Task MonitorWorkspaceAsync(CancellationTokenSource exceeded, CancellationToken cancellationToken)
+    {
+        try
+        {
+            using PeriodicTimer timer = new(TimeSpan.FromMilliseconds(100));
+            while (await timer.WaitForNextTickAsync(cancellationToken))
+            {
+                if (!IsWorkspaceOverBudget()) continue;
+                exceeded.Cancel();
+                return;
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { }
+        catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or OverflowException)
+        {
+            // Если размер каталога нельзя проверить, продолжать внешний процесс небезопасно.
+            exceeded.Cancel();
+        }
     }
 
     private bool TryValidatePaths(string videoPath, out string errorCode, out string error)

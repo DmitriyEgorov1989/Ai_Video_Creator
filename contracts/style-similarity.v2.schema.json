@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-video-factory.local/contracts/style-similarity.v2.schema.json",
+  "title": "StyleSimilarityV2",
+  "description": "Score is the average of measured metric scores times 100. Coverage is measured count divided by seven. A verdict requires measured cutTiming, shotDuration, hardCutBoundaries and motion; otherwise it is Inconclusive. Transition effects are unavailable, not inferred from boundary counts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "referenceArtifact", "renderedArtifact", "styleProfile", "analyzer", "thresholdsVersion", "score", "coverageFraction", "visualQuality", "metrics"],
+  "properties": {
+    "schemaVersion": { "const": 2 },
+    "referenceArtifact": { "$ref": "style-similarity.v1.schema.json#/$defs/artifact" },
+    "renderedArtifact": { "$ref": "style-similarity.v1.schema.json#/$defs/artifact" },
+    "styleProfile": { "$ref": "style-similarity.v1.schema.json#/properties/styleProfile" },
+    "analyzer": { "$ref": "style-similarity.v1.schema.json#/properties/analyzer" },
+    "thresholdsVersion": { "const": "style-similarity-thresholds.v2" },
+    "score": { "type": "number", "minimum": 0, "maximum": 100 },
+    "coverageFraction": { "$ref": "style-similarity.v1.schema.json#/$defs/fraction" },
+    "visualQuality": {
+      "type": "object", "additionalProperties": false, "required": ["verdict"],
+      "properties": { "verdict": { "enum": ["Passed", "Failed", "Inconclusive"] } }
+    },
+    "metrics": {
+      "type": "object", "additionalProperties": false,
+      "required": ["cutTiming", "shotDuration", "hardCutBoundaries", "transitions", "motion", "captions", "bpm"],
+      "properties": {
+        "cutTiming": { "$ref": "style-similarity.v1.schema.json#/$defs/cutTimingOutcome" },
+        "shotDuration": { "$ref": "style-similarity.v1.schema.json#/$defs/shotDurationOutcome" },
+        "hardCutBoundaries": { "$ref": "style-similarity.v1.schema.json#/$defs/matchOutcome" },
+        "motion": { "$ref": "style-similarity.v1.schema.json#/$defs/matchOutcome" },
+        "captions": { "$ref": "style-similarity.v1.schema.json#/$defs/captionsOutcome" },
+        "bpm": { "$ref": "style-similarity.v1.schema.json#/$defs/bpmOutcome" },
+        "transitions": {
+          "type": "object", "additionalProperties": false, "required": ["status", "reason"],
+          "properties": {
+            "status": { "const": "Skipped" },
+            "reason": { "const": "TransitionEffectsUnavailable" }
+          }
+        }
+      }
+    }
+  }
+}

@@ -6,6 +6,22 @@ namespace VideoFactory.VideoProduction.UnitTests.StyleProfiles;
 public sealed class StyleSimilarityCalculatorTests
 {
     [Fact]
+    public void IdenticalSpeechOnlyClipsScoreApplicableMetricsWithoutRewardingMissingData()
+    {
+        ReferenceStyleAnalysis source = CreateAnalysis(10_000, 100m,
+            new ReferenceStyleShot(0m, 0.4m, ReferenceMotionCategory.Static),
+            new ReferenceStyleShot(0.4m, 1m, ReferenceMotionCategory.Pan));
+        ReferenceStyleAnalysis analysis = new(source.Metadata, source.Shots, StyleMetric.Unknown(), source.Captions);
+
+        StyleSimilarityResult result = StyleSimilarityCalculator.Calculate(analysis, analysis);
+
+        Assert.Equal(100m, result.Score);
+        Assert.Equal(0.571428571429m, result.CoverageFraction);
+        Assert.Equal(0m, result.BeatsPerMinute.ScoreFraction);
+        Assert.Equal(0m, result.Captions.ScoreFraction);
+    }
+
+    [Fact]
     public void CalculateNormalizesTimingAndDoesNotRewardUnavailableOcr()
     {
         ReferenceStyleAnalysis reference = CreateAnalysis(
@@ -24,13 +40,14 @@ public sealed class StyleSimilarityCalculatorTests
         Assert.Equal(0.1m, result.CutTiming.NormalizedMeanAbsoluteError);
         Assert.Equal(6m, result.CutTiming.MeanAbsoluteErrorSeconds);
         Assert.Equal(0.208333333333m, result.ShotDuration.MeanRelativeError);
-        Assert.Equal(1m, result.Transitions.MatchFraction);
+        Assert.Equal(1m, result.HardCutBoundaries.MatchFraction);
+        Assert.Equal(StyleSimilarityMetricStatus.Skipped, result.Transitions.Status);
         Assert.Equal(0.5m, result.Motion.MatchFraction);
         Assert.Equal(10m, result.BeatsPerMinute.AbsoluteError);
         Assert.Equal(StyleSimilarityMetricStatus.Skipped, result.Captions.Status);
         Assert.Equal(StyleSimilaritySkipReason.ReferenceMetricUnavailable, result.Captions.SkipReason);
-        Assert.Equal(0.833333333333m, result.CoverageFraction);
-        Assert.Equal(68.194444444450m, result.Score);
+        Assert.Equal(0.714285714286m, result.CoverageFraction);
+        Assert.Equal(81.833333333340m, result.Score);
     }
 
     [Fact]

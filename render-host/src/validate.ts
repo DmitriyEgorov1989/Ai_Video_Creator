@@ -486,9 +486,8 @@ function validateV6StyleExecution(value: Record<string, unknown>, duration: numb
 }
 
 export function validateRenderExecution(request: RenderRequest): ValidationIssue[] {
-  if (request.plan.schemaVersion !== 6) return [];
-
-  const issues: ValidationIssue[] = [];
+  const issues = unsupportedMusic(request);
+  if (request.plan.schemaVersion !== 6) return issues;
   if ("overlays" in request.plan) {
     issues.push(issue(
       "operation_unsupported",
@@ -505,15 +504,6 @@ export function validateRenderExecution(request: RenderRequest): ValidationIssue
       ));
     }
   });
-  if (request.plan.audio.musicAssetId != null
-    || request.plan.audio.musicGain != null
-    || request.plan.audio.ducking != null) {
-    issues.push(issue(
-      "operation_unsupported",
-      "plan.audio.musicAssetId",
-      "V6 does not execute music operations.",
-    ));
-  }
   request.plan.styleExecution.transitions.forEach((transition, index) => {
     if (transition.kind === "cut") return;
     const hasOutgoing = request.plan.video.clips.some((clip) => clip.output.endFrame === transition.boundaryFrame);
@@ -527,6 +517,14 @@ export function validateRenderExecution(request: RenderRequest): ValidationIssue
     }
   });
   return issues;
+}
+
+function unsupportedMusic(value: unknown): ValidationIssue[] {
+  if (!isRecord(value) || value.schemaVersion !== 2 || !isRecord(value.plan) || !isRecord(value.plan.audio)) return [];
+  const audio = value.plan.audio;
+  return audio.musicAssetId != null || audio.musicGain != null || audio.ducking != null
+    ? [issue("music_unsupported", "plan.audio.musicAssetId", "Render Request V2 does not execute music operations.")]
+    : [];
 }
 
 function closedObject(
@@ -635,7 +633,7 @@ function validateV4Skills(skills: unknown[], issues: ValidationIssue[]): void {
 }
 
 export function validateRenderRequest(value: unknown): ValidationIssue[] {
-  const issues: ValidationIssue[] = [];
+  const issues = unsupportedMusic(value);
   if (!isRecord(value)) return [issue("request_null", "$", "Render request must be an object.")];
   if (value.schemaVersion !== 1 && value.schemaVersion !== 2) issues.push(issue("schema_version", "schemaVersion", "Only schema versions 1 and 2 are supported."));
   requiredString(value.jobId, "jobId", issues);

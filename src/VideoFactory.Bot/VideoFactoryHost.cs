@@ -389,7 +389,7 @@ public static class VideoFactoryHost
                 {
                     MaxWorkspaceBytes = configured.MaxWorkspaceBytes,
                     StaleWorkingDirectoryAge = TimeSpan.FromHours(configured.StaleWorkingDirectoryHours)
-                }));
+                }, services.GetRequiredService<IMediaProbe>()));
         });
         builder.Services.AddSingleton<IReferenceStyleStructureAnalyzer>(services =>
             new PersistedReferenceStyleStructureAnalyzer(
