@@ -37,6 +37,11 @@ RUN npm run prepare-fonts && npm run build
 FROM render-source AS render-build
 RUN npm prune --omit=dev
 
+FROM ${NODE_IMAGE} AS mimic-build
+WORKDIR /mimic-runtime
+COPY tools/mimic-runtime/package.json tools/mimic-runtime/package-lock.json ./
+RUN npm ci --omit=dev --ignore-scripts --no-audit --no-fund
+
 FROM ${DOTNET_RUNTIME_IMAGE} AS runtime-base
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -51,6 +56,7 @@ RUN python3 -m venv /opt/venv \
     && /opt/venv/bin/pip install --no-cache-dir --timeout 30 --retries 2 -r /opt/requirements-whisper.txt
 COPY --from=render-build /usr/local/bin/node /usr/local/bin/node
 COPY --from=render-build --chown=1654:1654 /render-host/ /opt/video-factory/render-host/
+COPY --from=mimic-build /mimic-runtime/ /opt/video-factory/mimic-runtime/
 RUN install -d -o 1654 -g 1654 /workspace /models/whisper-small /home/app \
     /opt/video-factory/render-host/public/render-assets \
     && install -d -m 0700 -o 1654 -g 1654 /credentials
@@ -63,6 +69,8 @@ ENV Paths__WorkspaceRoot=/workspace \
     Whisper__WorkerPath=/opt/video-factory/scripts/whisper-worker.py \
     Remotion__NodePath=/usr/local/bin/node \
     Remotion__RenderHostPath=/opt/video-factory/render-host/dist/cli.js \
+    Mimic__NodePath=/usr/local/bin/node \
+    Mimic__ServerEntryPath=/opt/video-factory/mimic-runtime/node_modules/mimic-reels-mcp/dist/index.js \
     WHISPER_MODEL_PATH=/models/whisper-small \
     PYTHONUNBUFFERED=1 \
     HOME=/home/app

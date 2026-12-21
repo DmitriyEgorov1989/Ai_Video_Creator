@@ -239,7 +239,7 @@ docker run --rm --init --network none --cpus 4 --memory 8g --pids-limit 512 --sh
   отдельные циклы red → green; исходный код и сообщение ошибки сохраняются.
 - Реальная Telegram/DeepSeek доставка, расходы и Evidence V2 из Docker относятся
   к #103; они требуют отдельного разрешения и credentials и здесь не выполнялись.
-- Mimic/reference-style на Linux не заявлен: адаптер ещё требует `node.exe`.
+- На этапе #102 Mimic/reference-style на Linux не принимался: адаптер требовал `node.exe`.
   ChatGPT OAuth не реализовывался до приёмки Docker/DeepSeek.
 
 ## Локальная часть #103
@@ -313,6 +313,52 @@ b232085d7765defed727bc87d26c80353e73674d1ddd3d6c05fd358c3a429673
 Копия сохранена вне Git в временном каталоге агента под именем
 `vf-103-real-whisper-final-c8c8ed17-verified.mp4`. Это синтетический результат,
 не пользовательский материал и не реальная Telegram-публикация.
+
+## Исправление создания шаблона в Linux
+
+После запуска бота обнаружены последовательные блокеры создания профиля:
+Windows-only проверка `node.exe`, отсутствие Mimic в образе, поиск CV-worker в
+workspace вместо каталога установленных Python workers и несовпадающий формат
+GUID сессии в хранилищах intake и vision. Исправление использует `node` на Linux,
+пакет `mimic-reels-mcp@0.4.0` из `tools/mimic-runtime/package-lock.json` и единый
+формат GUID `N` существующего intake store. Схема SQLite не меняется.
+
+Образ задаёт `Mimic__NodePath=/usr/local/bin/node` и
+`Mimic__ServerEntryPath=/opt/video-factory/mimic-runtime/node_modules/mimic-reels-mcp/dist/index.js`.
+CV-worker располагается рядом с настроенным `Whisper:WorkerPath`.
+Проверки целостности пакета, схемы MCP, traversal и symlink сохраняются.
+
+Проверка контейнера без внешней сети:
+
+```powershell
+docker build --build-arg BROWSER_CACHE_IMAGE=ai-video-factory:local --target linux-tests -t ai-video-factory:mimic-tests .
+docker run --rm --init --network none --cpus 4 --memory 8g -e MIMIC_CONTAINER_TEST=1 ai-video-factory:mimic-tests --filter "FullyQualifiedName~MimicContainerTests|FullyQualifiedName~StyleProfileContainerTests|FullyQualifiedName~MimicMcpReferenceStyleStructureAnalyzerTests|FullyQualifiedName~MimicMcpProcessLifetimeTests|FullyQualifiedName~SqliteStyleVisionStoreTests|FullyQualifiedName~CreateStyleProfileUseCaseTests|FullyQualifiedName~StyleProfileCreationWorkerTests"
+```
+
+`MimicContainerTests` использует настоящий закреплённый MCP-сервер и синтетический
+MP4. `StyleProfileContainerTests` запускает настоящий Host с отдельной SQLite,
+Mimic, FFmpeg и Python CV, создаёт профиль V3 и проверяет его через новый экземпляр
+store. Vision HTTP заменён локальным HTTPS-сервером с фиксированным ответом;
+временный сертификат доверяется только дочерним тестовым процессом. Настоящие
+DeepSeek и Telegram этим тестом не подтверждаются. Без `MIMIC_CONTAINER_TEST=1`
+эти два контейнерных сценария не выполняются.
+
+Проверено 21 декабря 2026 года: Linux-набор — 42 пройдено (Host 8,
+integration 6, unit 28), Windows-набор — 40 пройдено, сборки обеих платформ
+без предупреждений и ошибок. Дополнительно пройден Linux-тест запрета пути
+через symlink с существующим нативным `node`. Первоначальная Windows-сборка
+была прервана лимитом оболочки в 20 секунд; повтор с достаточным временем и
+`-m:1` успешен. Рабочий образ пересобран, бот пересоздан с сохранёнными томами
+и согласованным proxy; `healthy` и `getMe` подтверждены. Повторное создание
+профиля из пользовательского референса в Telegram требует новой явной попытки;
+старые failed intake не переписывались.
+
+Файлы исправления: `Dockerfile`, `.dockerignore`, `tools/mimic-runtime/package.json`
+и `package-lock.json`; `VideoFactoryHost.cs`; `MimicMcpAdapterOptions.cs`,
+`MimicMcpReferenceStyleStructureAnalyzer.cs`, `SqliteStyleVisionAttemptStore.cs`,
+`SqliteStyleVisionApprovalStore.cs`; тесты `MimicMcpReferenceStyleStructureAnalyzerTests`,
+`MimicMcpProcessLifetimeTests`, `SqliteStyleVisionStoreTests`, `MimicContainerTests`,
+`StyleProfileContainerTests` и эта инструкция.
 
 ## Файлы реализации
 

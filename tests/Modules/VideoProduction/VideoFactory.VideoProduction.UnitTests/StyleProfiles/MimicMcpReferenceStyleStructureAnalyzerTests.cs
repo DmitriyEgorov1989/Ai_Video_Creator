@@ -10,6 +10,25 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
 {
     private const string PinnedSchemaSha256 = "cba68e7557b43bff16485a1a14f326328decabaa811f55b3d6dd025e6d3eb265";
     [Fact]
+    public async Task AcceptsNativeNodeExecutableForCurrentPlatform()
+    {
+        using var workspace = new TemporaryWorkspace();
+        string node = Path.Combine(workspace.Path, OperatingSystem.IsWindows() ? "node.exe" : "node");
+        File.WriteAllText(node, string.Empty);
+        var session = new FakeMimicMcpSession(
+            [new MimicMcpTool("analyze_reference", PinnedSchemaSha256)],
+            new MimicMcpCallResult(false, [ValidResultText]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(
+            ValidOptions(workspace.Path) with { NodeExecutablePath = node },
+            new FakeMimicMcpSessionFactory(session));
+
+        ReferenceStyleStructureResult result = await sut.AnalyzeAsync(new(workspace.VideoPath), CancellationToken.None);
+
+        Assert.Equal(6_000, Assert.IsType<ReferenceStyleStructureResult.Succeeded>(result).Analysis.Metadata.DurationMilliseconds);
+        Assert.Equal(1, session.CallCount);
+    }
+
+    [Fact]
     public async Task RejectsExcessiveDurationBeforeOpeningMcpSession()
     {
         using var workspace = new TemporaryWorkspace();
@@ -206,7 +225,8 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
         {
             var factory = new FakeMimicMcpSessionFactory(new FakeMimicMcpSession([]));
             using var sut = new MimicMcpReferenceStyleStructureAnalyzer(
-                ValidOptions(workspace.Path) with { NodeExecutablePath = Path.Combine(linkPath, "node.exe") },
+                ValidOptions(workspace.Path) with { NodeExecutablePath = Path.Combine(linkPath,
+                    OperatingSystem.IsWindows() ? "node.exe" : "node") },
                 factory);
 
             ReferenceStyleStructureResult result = await sut.AnalyzeAsync(
@@ -468,7 +488,7 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
     }
 
     private static MimicMcpAdapterOptions ValidOptions(string workspaceRoot) => new(
-        Path.Combine(workspaceRoot, "node.exe"),
+        Path.Combine(workspaceRoot, OperatingSystem.IsWindows() ? "node.exe" : "node"),
         Path.Combine(workspaceRoot, "dist", "index.js"),
         workspaceRoot,
         TimeSpan.FromSeconds(5),
@@ -589,7 +609,7 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
         {
             Path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), $"mimic-unit-{Guid.NewGuid():N}");
             Directory.CreateDirectory(System.IO.Path.Combine(Path, "dist"));
-            File.WriteAllText(System.IO.Path.Combine(Path, "node.exe"), string.Empty);
+            File.WriteAllText(System.IO.Path.Combine(Path, OperatingSystem.IsWindows() ? "node.exe" : "node"), string.Empty);
             File.WriteAllText(System.IO.Path.Combine(Path, "dist", "index.js"), string.Empty);
             VideoPath = System.IO.Path.Combine(Path, "reference.mp4");
             File.WriteAllText(VideoPath, string.Empty);

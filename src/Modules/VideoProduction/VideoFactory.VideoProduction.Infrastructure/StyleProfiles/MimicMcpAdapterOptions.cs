@@ -1,7 +1,7 @@
 namespace VideoFactory.VideoProduction.Infrastructure.StyleProfiles;
 
 /// <summary>Ограничивает запуск закреплённого Mimic MCP server.</summary>
-/// <param name="NodeExecutablePath">Абсолютный доверенный путь к <c>node.exe</c>; <see langword="null" /> недопустим.</param>
+/// <param name="NodeExecutablePath">Абсолютный доверенный путь к <c>node.exe</c> в Windows или <c>node</c> в Linux; <see langword="null" /> недопустим.</param>
 /// <param name="ServerEntryPath">Абсолютный доверенный путь к <c>dist/index.js</c>; <see langword="null" /> недопустим.</param>
 /// <param name="WorkspaceRoot">Абсолютный доверенный корень рабочих каталогов; <see langword="null" /> недопустим.</param>
 /// <param name="Deadline">Общий предел одной сессии, включая запуск и остановку процесса.</param>

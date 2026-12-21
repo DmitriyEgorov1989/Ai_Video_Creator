@@ -35,7 +35,7 @@ public sealed class SqliteStyleVisionAttemptStore : IStyleVisionAttemptStore
             SELECT status, actual_cost_usd, completed_at
             FROM style_profile_vision_attempts WHERE session_id = $sessionId;
             """;
-        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString());
+        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString("N"));
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
         decimal total = 0m;
         bool completed = false;
@@ -84,7 +84,7 @@ public sealed class SqliteStyleVisionAttemptStore : IStyleVisionAttemptStore
               analysis_json = excluded.analysis_json;
             """;
         command.Parameters.AddWithValue("$attemptId", attempt.AttemptId.ToString());
-        command.Parameters.AddWithValue("$sessionId", attempt.IntakeSessionId.ToString());
+        command.Parameters.AddWithValue("$sessionId", attempt.IntakeSessionId.ToString("N"));
         command.Parameters.AddWithValue("$attemptKey", attempt.AttemptKey);
         command.Parameters.AddWithValue("$estimated", Format(attempt.EstimatedCostUsd));
         command.Parameters.AddWithValue("$prompt", Db(attempt.PromptTokens));
@@ -122,7 +122,7 @@ public sealed class SqliteStyleVisionAttemptStore : IStyleVisionAttemptStore
             WHERE session_id = $sessionId AND status = 'succeeded'
             ORDER BY completed_at DESC LIMIT 1;
             """;
-        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString());
+        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString("N"));
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken))
             return null;

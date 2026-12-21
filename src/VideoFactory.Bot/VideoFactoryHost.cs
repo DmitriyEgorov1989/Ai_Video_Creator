@@ -347,7 +347,8 @@ public static class VideoFactoryHost
                 services.GetRequiredService<IProcessRunner>(),
                 ffmpeg.FfmpegPath,
                 python.PythonPath,
-                Path.GetFullPath(Path.Combine(BuildWorkspaceRoot(services), "scripts/style-reference-cv-worker.py")),
+                Path.Combine(Path.GetDirectoryName(ResolveWorkspacePath(BuildWorkspaceRoot(services), python.WorkerPath))!,
+                    "style-reference-cv-worker.py"),
                 TimeSpan.FromSeconds(timeouts.DecodeSeconds),
                 timeouts.MaxOutputBytes);
         });

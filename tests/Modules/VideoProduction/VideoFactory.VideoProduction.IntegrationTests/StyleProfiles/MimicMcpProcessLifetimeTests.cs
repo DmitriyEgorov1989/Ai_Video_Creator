@@ -9,9 +9,8 @@ public sealed class MimicMcpProcessLifetimeTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task DeadlineOrWorkspaceBudgetTerminatesMcpServerAndChildProcessTreeOnWindows(bool workspaceBudget)
+    public async Task DeadlineOrWorkspaceBudgetTerminatesMcpServerAndChildProcessTree(bool workspaceBudget)
     {
-        if (!OperatingSystem.IsWindows()) return;
         string? nodePath = FindNodeExecutable();
         if (nodePath is null) return;
 
@@ -21,7 +20,10 @@ public sealed class MimicMcpProcessLifetimeTests
         {
             string videoPath = Path.Combine(workspace, "reference.mp4");
             await File.WriteAllBytesAsync(videoPath, [0]);
-            string serverEntry = Path.Combine(AppContext.BaseDirectory, "StyleProfiles", "Fixtures", "dist", "index.js");
+            string serverEntry = Path.Combine(workspace, "fixtures", "dist", "index.js");
+            Directory.CreateDirectory(Path.GetDirectoryName(serverEntry)!);
+            File.Copy(Path.Combine(AppContext.BaseDirectory, "StyleProfiles", "Fixtures", "dist", "index.js"), serverEntry);
+            await File.WriteAllTextAsync(Path.Combine(workspace, "fixtures", "package.json"), """{"type":"commonjs"}""");
             var options = new MimicMcpAdapterOptions(
                 nodePath,
                 serverEntry,
@@ -68,7 +70,7 @@ public sealed class MimicMcpProcessLifetimeTests
         foreach (string directory in (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
                      .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            string candidate = Path.Combine(directory, "node.exe");
+            string candidate = Path.Combine(directory, OperatingSystem.IsWindows() ? "node.exe" : "node");
             if (File.Exists(candidate)) return Path.GetFullPath(candidate);
         }
         return null;

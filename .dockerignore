@@ -2,6 +2,10 @@
 **
 !global.json
 !Directory.Build.props
+!tools/
+!tools/mimic-runtime/
+!tools/mimic-runtime/package.json
+!tools/mimic-runtime/package-lock.json
 !Ai_Video_Creator.slnx
 !tests/
 !tests/**

@@ -465,10 +465,12 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
     private bool TryValidatePaths(string videoPath, out string errorCode, out string error)
     {
         if (!IsSafeExistingLocalPath(options.NodeExecutablePath, expectDirectory: false)
-            || !string.Equals(Path.GetFileName(options.NodeExecutablePath), "node.exe", StringComparison.OrdinalIgnoreCase))
+            || !string.Equals(Path.GetFileName(options.NodeExecutablePath),
+                OperatingSystem.IsWindows() ? "node.exe" : "node",
+                OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
         {
             errorCode = "analysis.mimic_path_invalid";
-            error = "Node executable must be an existing absolute local node.exe path without traversal or reparse points.";
+            error = "Node executable must be an existing absolute local native Node path without traversal or reparse points.";
             return false;
         }
         if (!IsSafeExistingLocalPath(options.ServerEntryPath, expectDirectory: false)

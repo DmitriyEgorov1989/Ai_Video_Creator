@@ -118,7 +118,7 @@ public sealed class SqliteStyleVisionStoreTests
             await connection.OpenAsync();
             await using SqliteCommand count = connection.CreateCommand();
             count.CommandText = "SELECT COUNT(*) FROM style_profile_vision_attempts WHERE session_id = $sessionId;";
-            count.Parameters.AddWithValue("$sessionId", sessionId.ToString());
+            count.Parameters.AddWithValue("$sessionId", sessionId.ToString("N"));
 
             Assert.Equal(StyleVisionCostLedgerState.Known, restored.State);
             Assert.Equal(0.003m, restored.ActualCostUsd);
@@ -134,16 +134,7 @@ public sealed class SqliteStyleVisionStoreTests
 
     private static async Task InsertIntakeAsync(string connectionString, Guid sessionId)
     {
-        await using SqliteConnection connection = new(connectionString);
-        await connection.OpenAsync();
-        await using SqliteCommand command = connection.CreateCommand();
-        command.CommandText = """
-            INSERT INTO style_profile_intake_sessions
-              (session_id, telegram_user_id, telegram_chat_id, status, created_at, updated_at)
-            VALUES ($sessionId, 123, 456, 2, $now, $now);
-            """;
-        command.Parameters.AddWithValue("$sessionId", sessionId.ToString());
-        command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
-        await command.ExecuteNonQueryAsync();
+        Assert.IsType<StartStyleProfileIntakeResult.Started>(await new SqliteStyleProfileStore(connectionString)
+            .StartIntakeAsync(sessionId, 123, 456, CancellationToken.None));
     }
 }

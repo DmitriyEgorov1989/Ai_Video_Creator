@@ -67,7 +67,7 @@ public sealed class SqliteStyleVisionApprovalStore : IStyleVisionApprovalStore
                     $accumulated, $limit, 'Pending', $createdAt, NULL);
             """;
         command.Parameters.AddWithValue("$approvalId", approval.ApprovalId.ToString());
-        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString());
+        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString("N"));
         command.Parameters.AddWithValue("$userId", telegramUserId);
         command.Parameters.AddWithValue("$version", approval.Version);
         command.Parameters.AddWithValue("$estimated", Format(estimatedCostUsd));
@@ -98,7 +98,7 @@ public sealed class SqliteStyleVisionApprovalStore : IStyleVisionApprovalStore
             """;
         command.Parameters.AddWithValue("$status", decision == StyleVisionApprovalDecision.Approve ? "Approved" : "Rejected");
         command.Parameters.AddWithValue("$decidedAt", DateTimeOffset.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString());
+        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString("N"));
         command.Parameters.AddWithValue("$userId", telegramUserId);
         command.Parameters.AddWithValue("$version", version);
         return await command.ExecuteNonQueryAsync(cancellationToken) == 1;
@@ -118,7 +118,7 @@ public sealed class SqliteStyleVisionApprovalStore : IStyleVisionApprovalStore
             FROM style_profile_vision_approvals
             WHERE session_id = $sessionId ORDER BY version DESC LIMIT 1;
             """;
-        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString());
+        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString("N"));
         await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
         if (!await reader.ReadAsync(cancellationToken)) return null;
         return new StyleVisionApproval(
@@ -145,7 +145,7 @@ public sealed class SqliteStyleVisionApprovalStore : IStyleVisionApprovalStore
             """;
         command.Parameters.AddWithValue("$status", status);
         command.Parameters.AddWithValue("$decidedAt", DateTimeOffset.UtcNow.ToString("O"));
-        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString());
+        command.Parameters.AddWithValue("$sessionId", intakeSessionId.ToString("N"));
         command.Parameters.AddWithValue("$version", version);
         await command.ExecuteNonQueryAsync(cancellationToken);
     }
