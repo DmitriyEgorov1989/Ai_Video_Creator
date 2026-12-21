@@ -10,9 +10,9 @@ function validRequest(): RenderRequest & { plan: EditPlan } {
     schemaVersion: 1,
     jobId: "job-1",
     variantId: "variant-1",
-    outputPath: "C:/data/output.mp4",
+    outputPath: resolve("/data/output.mp4"),
     encoding: { videoBitrateBitsPerSecond: 4_000_000, audioBitrateBitsPerSecond: 128_000 },
-    assets: [{ id: "master-1", path: "C:/data/master.mp4" }],
+    assets: [{ id: "master-1", path: resolve("/data/master.mp4") }],
     plan: {
       schemaVersion: 1,
       jobId: "job-1",
@@ -67,11 +67,11 @@ function validRenderV2Request(): Record<string, unknown> {
     schemaVersion: 2,
     jobId: "job-1",
     variantId: "variant-1",
-    outputPath: "C:/data/output.mp4",
+    outputPath: resolve("/data/output.mp4"),
     encoding: { videoBitrateBitsPerSecond: 4_000_000, audioBitrateBitsPerSecond: 128_000 },
     assets: [
-      { sourceAssetId: "master-1", videoPath: "C:/data/master-1.mp4", audioPath: "C:/data/master-1.m4a", frameRate: { numerator: 30, denominator: 1 } },
-      { sourceAssetId: "master-2", videoPath: "C:/data/master-2.mp4", audioPath: null, frameRate: { numerator: 24, denominator: 1 } },
+      { sourceAssetId: "master-1", videoPath: resolve("/data/master-1.mp4"), audioPath: resolve("/data/master-1.m4a"), frameRate: { numerator: 30, denominator: 1 } },
+      { sourceAssetId: "master-2", videoPath: resolve("/data/master-2.mp4"), audioPath: null, frameRate: { numerator: 24, denominator: 1 } },
     ],
     plan: {
       schemaVersion: 3,
@@ -256,7 +256,7 @@ test("rejects V2 assets without videoPath and request-plan version mismatches", 
   delete assets[0].videoPath;
   assert.ok(validateRenderRequest(request).some((item) => item.path === "assets[0].videoPath"));
 
-  assets[0].videoPath = "C:/data/master-1.mp4";
+  assets[0].videoPath = resolve("/data/master-1.mp4");
   (request.plan as Record<string, unknown>).schemaVersion = 2;
   assert.ok(validateRenderRequest(request).some((item) => item.code === "contract_version_mismatch"));
 
@@ -312,6 +312,9 @@ test("rejects a plan whose identity differs from the render request", () => {
 
 test("validates the shared positive fixture", async () => {
   const fixture = JSON.parse(await readFile(resolve(process.cwd(), "../contracts/fixtures/valid-render-request.json"), "utf8"));
+  // The shared JSON keeps its historical Windows example; only execution paths are host-specific.
+  fixture.outputPath = resolve("/data/output.mp4");
+  fixture.assets[0].path = resolve("/data/master.mp4");
 
   assert.deepEqual(validateRenderRequest(fixture), []);
 });
@@ -430,6 +433,6 @@ test("permits ducking only for a registered music asset", () => {
   assert.ok(validateRenderRequest(request).some((item) => item.code === "asset_unknown"));
 
   const assets = request.assets as Array<Record<string, unknown>>;
-  assets.push({ id: "music-1", path: "C:/data/music.m4a" });
+  assets.push({ id: "music-1", path: resolve("/data/music.m4a") });
   assert.deepEqual(validateRenderRequest(request), []);
 });

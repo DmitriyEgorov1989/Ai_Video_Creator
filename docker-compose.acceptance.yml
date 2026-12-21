@@ -1,0 +1,16 @@
+# Only synthetic, network-isolated startup checks. Never use these values for real delivery.
+services:
+  video-factory:
+    env_file: !reset []
+    environment:
+      Telegram__BotToken: "123456:container-acceptance-placeholder"
+      Telegram__AllowedUserId: "1"
+      AiApi__Provider: deepseek
+      AiApi__ApiKey: container-acceptance-placeholder
+      AiApi__Model: deepseek-flash
+      Logging__LogLevel__VideoFactory.Bot.Telegram.TelegramPollingService: None
+    network_mode: none
+    restart: "no"
+    healthcheck:
+      interval: 2s
+      start_period: 2s

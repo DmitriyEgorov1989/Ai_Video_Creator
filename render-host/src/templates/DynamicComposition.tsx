@@ -1,10 +1,16 @@
 import React from "react";
-import { loadFont } from "@remotion/google-fonts/Inter";
-import { AbsoluteFill, Audio, Freeze, interpolate, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
+import { AbsoluteFill, Audio, cancelRender, continueRender, delayRender, Freeze, interpolate, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
+import { loadInterFonts } from "../fonts.js";
 import type { Caption, EditPlan, EditPlanV2, EditPlanV3, EditPlanV4, EditPlanV5, EditPlanV6, OutputRange, RenderRequest, SourceMapping, SourceTimeRange } from "../contracts.js";
 import { captionPresentation, captionTokenPresentation, fontFamilyForPreset, motionAtFrame, paletteTokens, presentationZoomScale, transitionPresentation, transitionPresentationV6 } from "./presentation.js";
 
-loadFont("normal", { weights: ["400", "600", "700", "800"], subsets: ["cyrillic", "latin"] });
+// Node imports the composition for CLI discovery too; only the browser loads fonts.
+if (typeof document !== "undefined") {
+  const handle = delayRender("Loading local Inter fonts");
+  loadInterFonts(document, FontFace)
+    .then(() => continueRender(handle))
+    .catch((error: unknown) => cancelRender(error));
+}
 
 type V1Clip = EditPlan["video"]["clips"][number];
 type V2Clip = EditPlanV2["video"]["clips"][number];

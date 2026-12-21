@@ -9,6 +9,40 @@ namespace VideoFactory.VideoProduction.UnitTests.Analysis;
 public sealed class AnalysisServiceTests
 {
     [Fact]
+    public async Task ContainerPaddingIsExcludedFromAllowedSourceRange()
+    {
+        AnalysisService service = new(
+            new FakeAudioActivityDetector(new AudioActivityResult(false, [], [new MasterRange(0, 25_002_000)])),
+            new FakeTranscriber([]), new FakeSceneDetector([new MasterRange(0, 25_002_000)]));
+
+        AnalysisExecutionResult result = await service.AnalyzeAsync(
+            new AnalysisRequest(ArtifactId.New(), ArtifactId.New(), "master.mp4", 25_000_000, 25_002_000),
+            CancellationToken.None);
+
+        AllowedSegment segment = Assert.Single(Assert.IsType<AnalysisExecutionResult.Succeeded>(result).Analysis.AllowedSegments);
+        Assert.Equal(new OriginalRange(0, 25_000_000), segment.Mapping.Original);
+        Assert.Equal(new MasterRange(0, 25_000_000), segment.Mapping.Master);
+    }
+
+    [Fact]
+    public async Task ContainerPaddingDoesNotRetimeOriginalSpeech()
+    {
+        AnalysisService service = new(
+            new FakeAudioActivityDetector(new AudioActivityResult(true, [new MasterRange(2_000_000, 5_000_000)], [])),
+            new FakeTranscriber([new SpeechSegment("speech", new MasterRange(2_000_000, 5_000_000),
+                [new WordTiming("speech", new MasterRange(2_000_000, 5_000_000))])]),
+            new FakeSceneDetector([new MasterRange(0, 25_002_000)]));
+
+        AnalysisExecutionResult result = await service.AnalyzeAsync(
+            new AnalysisRequest(ArtifactId.New(), ArtifactId.New(), "master.mp4", 25_000_000, 25_002_000),
+            CancellationToken.None);
+
+        AllowedSegment segment = Assert.Single(Assert.IsType<AnalysisExecutionResult.Succeeded>(result).Analysis.AllowedSegments);
+        Assert.Equal(new OriginalRange(2_000_000, 5_000_000), segment.Mapping.Original);
+        Assert.Equal(new MasterRange(2_000_000, 5_000_000), segment.Mapping.Master);
+    }
+
+    [Fact]
     public async Task SpeechInputCreatesSpeechAndAllowedSegment()
     {
         ArtifactId originalId = ArtifactId.New();

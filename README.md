@@ -189,6 +189,15 @@ data/
 
 Каталог `data` является рабочим локальным хранилищем и не должен попадать в систему контроля версий.
 
+## Запуск в Docker
+
+Добавлены образ Linux `amd64`, Docker Compose и постоянное хранилище для SQLite,
+обоих деревьев артефактов и модели Whisper. Настройка, подготовка модели, проверенные
+команды и ограничения приёмки описаны в [инструкции Docker](docs/docker.md).
+Реальный single-source Telegram/DeepSeek flow проверен в задаче #103, включая
+восстановленную доставку и Evidence V2; результаты и ограничения сохранены
+в [отчёте реальной Docker-приёмки](docs/issue-103-docker-real-acceptance.md).
+
 ## Локальная проверка
 
 ### Node render-host
@@ -197,6 +206,7 @@ data/
 
 ```powershell
 npm install --prefix .\render-host
+npm run prepare-fonts --prefix .\render-host
 npm run typecheck --prefix .\render-host
 npm run build --prefix .\render-host
 npm test --prefix .\render-host

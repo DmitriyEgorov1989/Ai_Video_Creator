@@ -6,6 +6,23 @@ namespace VideoFactory.Bot.Tests.Rendering;
 
 public sealed class RenderHostProcessAdapterTests
 {
+    [Fact]
+    public async Task RenderAsync_RejectsCaseDifferentOutputOnLinux()
+    {
+        if (OperatingSystem.IsWindows()) return;
+        FakeProcessRunner runner = new(new ProcessExecutionResult(
+            ProcessExecutionStatus.Succeeded, 0,
+            "{\"type\":\"completed\",\"outputPath\":\"/workspace/Jobs/a.mp4\",\"durationFrames\":30}\n",
+            string.Empty, null, null, false, false));
+        RenderHostProcessAdapter adapter = new(runner, "node", "render.js");
+
+        RenderHostResult result = await adapter.RenderAsync(
+            new RenderHostRequest("request.json", "/workspace/jobs/a.mp4", TimeSpan.FromSeconds(1), 4096),
+            CancellationToken.None);
+
+        Assert.Equal("render.output_path_mismatch", result.ErrorCode);
+    }
+
     [Theory]
     [InlineData("null")]
     [InlineData("[]")]

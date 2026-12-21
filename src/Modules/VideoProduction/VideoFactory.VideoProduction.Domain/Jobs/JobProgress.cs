@@ -421,6 +421,14 @@ public sealed class JobProgress
         return Next(JobStatus.Completed, ProductionStage.Delivery);
     }
 
+    /// <summary>Завершает Job после отдельной проверки подтверждённой доставки, восстановленной владельцем.</summary>
+    /// <returns>Новое Completed/Delivery; исходная история попыток остаётся в хранилищах аудита.</returns>
+    public JobProgress RecoverConfirmedDelivery()
+    {
+        Require(JobStatus.Failed, ProductionStage.Delivery);
+        return Next(JobStatus.Completed, ProductionStage.Delivery);
+    }
+
     /// <summary>
     /// Завершает ошибкой задание, находящееся в незавершённом состоянии.
     /// </summary>

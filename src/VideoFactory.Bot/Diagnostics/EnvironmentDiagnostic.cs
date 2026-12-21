@@ -59,7 +59,7 @@ public sealed class EnvironmentDiagnostic
     }
 
     /// <summary>
-    /// Проверяет наличие и фактический запуск FFmpeg и FFprobe.
+    /// Проверяет наличие инструментов и фактический запуск FFmpeg, FFprobe, Python и render-host.
     /// </summary>
     public async Task<DiagnosticReport> RunAsync(CancellationToken cancellationToken)
     {
@@ -73,9 +73,11 @@ public sealed class EnvironmentDiagnostic
         FfmpegOptions ffmpeg = GetOptions<FfmpegOptions>(FfmpegOptions.SectionName);
         PathsOptions paths = GetOptions<PathsOptions>(PathsOptions.SectionName);
         RemotionOptions remotion = GetOptions<RemotionOptions>(RemotionOptions.SectionName);
+        WhisperOptions whisper = GetOptions<WhisperOptions>(WhisperOptions.SectionName);
         string workspaceRoot = ResolvePath(paths.WorkspaceRoot, contentRootPath);
         await AddVersionCheckAsync(checks, "ffmpeg-version", ffmpeg.FfmpegPath, cancellationToken);
         await AddVersionCheckAsync(checks, "ffprobe-version", ffmpeg.FfprobePath, cancellationToken);
+        await AddVersionCheckAsync(checks, "python-runtime", whisper.PythonPath, cancellationToken, "--version");
         await AddRenderHostCheckAsync(checks, remotion, workspaceRoot, cancellationToken);
         return new DiagnosticReport(checks);
     }
@@ -130,12 +132,13 @@ public sealed class EnvironmentDiagnostic
         List<DiagnosticCheck> checks,
         string name,
         string executable,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string versionArgument = "-version")
     {
         ProcessExecutionResult result = await processRunner!.RunAsync(
             new ProcessStartRequest(
                 executable,
-                ["-version"],
+                [versionArgument],
                 TimeSpan.FromSeconds(10),
                 16_384),
             cancellationToken);

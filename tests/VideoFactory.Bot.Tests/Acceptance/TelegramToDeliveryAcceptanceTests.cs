@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
@@ -42,6 +43,142 @@ namespace VideoFactory.Bot.Tests.Acceptance;
 
 public sealed class TelegramToDeliveryAcceptanceTests
 {
+    [ContainerHostTheory]
+    [InlineData(ProductionStage.Preparation, "ffmpeg")]
+    [InlineData(ProductionStage.Analysis, "python")]
+    [InlineData(ProductionStage.Rendering, "node")]
+    public async Task HostSigtermPreservesStageAndStopsChildAcrossRestart(ProductionStage stage, string childName)
+    {
+        if (!OperatingSystem.IsLinux()) return;
+        string source = Path.Combine(Path.GetTempPath(), $"container-source-{Guid.NewGuid():N}.mp4");
+        string tools = Path.Combine("/source", $".container-tools-{Guid.NewGuid():N}");
+        SystemProcessRunner runner = new();
+        ProcessExecutionResult generated = await runner.RunAsync(new ProcessStartRequest("ffmpeg",
+            ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=red:s=320x568:r=30:d=20",
+             "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=20", "-shortest",
+             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", source], TimeSpan.FromSeconds(30), 65_536), CancellationToken.None);
+        Assert.True(generated.IsSuccess, generated.StandardError);
+
+        try
+        {
+            await using Fixture fixture = await Fixture.CreateAsync([source], null);
+            await fixture.SendTelegramInputAsync();
+            while ((await fixture.State.GetAsync(fixture.JobId, CancellationToken.None))!.Progress.Stage != stage)
+            {
+                Assert.True(await fixture.Processor.ProcessNextAsync("seed", TimeSpan.FromSeconds(3),
+                    TimeSpan.FromSeconds(1), 3, CancellationToken.None));
+            }
+            EditPlanRevision? approved = await fixture.PlanRevisions.FindApprovedAsync(fixture.JobId,
+                (await fixture.State.GetAsync(fixture.JobId, CancellationToken.None))!.VariantId, CancellationToken.None);
+            // Docker mounts /tmp with noexec; trusted test executables stay outside it.
+            Directory.CreateDirectory(tools);
+            string slowFfmpeg = Path.Combine(tools, "slow-ffmpeg.py");
+            await File.WriteAllTextAsync(slowFfmpeg,
+                "#!/usr/bin/python3\nimport os,sys\nos.execv('/usr/bin/ffmpeg',['ffmpeg','-readrate','0.01',*sys.argv[1:]])\n");
+            File.SetUnixFileMode(slowFfmpeg, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+
+            for (int visit = 1; visit <= 2; visit++)
+            {
+                using Process host = StartContainerHost(fixture.Root, stage == ProductionStage.Preparation ? slowFfmpeg : "ffmpeg");
+                Task<string> output = host.StandardOutput.ReadToEndAsync();
+                Task<string> error = host.StandardError.ReadToEndAsync();
+                try
+                {
+                    int childPid = await WaitForHostChildAsync(host, childName);
+                    int? browserPid = null;
+                    if (stage == ProductionStage.Rendering)
+                    {
+                        using Process node = Process.GetProcessById(childPid);
+                        browserPid = await WaitForHostChildAsync(node, "chrome");
+                    }
+                    ProcessExecutionResult signal = await runner.RunAsync(new ProcessStartRequest("kill",
+                        ["-TERM", host.Id.ToString(System.Globalization.CultureInfo.InvariantCulture)],
+                        TimeSpan.FromSeconds(5), 4096), CancellationToken.None);
+                    Assert.True(signal.IsSuccess, signal.ErrorMessage);
+                    await host.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(15));
+                    Assert.Equal(0, host.ExitCode);
+                    using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(5));
+                    while (Directory.Exists($"/proc/{childPid}")
+                        || browserPid is int browser && Directory.Exists($"/proc/{browser}"))
+                        await Task.Delay(20, deadline.Token);
+
+                    JobCreationRecord job = (await fixture.State.GetAsync(fixture.JobId, CancellationToken.None))!;
+                    Assert.Equal(stage, job.Progress.Stage);
+                    StageAttemptRecord attempt = (await fixture.Attempts.GetLatestAsync(fixture.JobId, stage, CancellationToken.None))!;
+                    Assert.Equal(StageAttemptStatus.Cancelled, attempt.Status);
+                    Assert.Equal("HOST_STOPPING", attempt.ErrorCode);
+                    Assert.Equal(visit, attempt.AttemptNumber);
+                    Assert.Equal(approved?.RevisionId, (await fixture.PlanRevisions.FindApprovedAsync(
+                        fixture.JobId, job.VariantId, CancellationToken.None))?.RevisionId);
+                    Assert.DoesNotContain(Directory.GetFiles(fixture.Root, "*.mp4", SearchOption.AllDirectories),
+                        path => path.Contains(Path.DirectorySeparatorChar + "final" + Path.DirectorySeparatorChar, StringComparison.Ordinal));
+                }
+                catch (Exception exception)
+                {
+                    StageAttemptRecord? attempt = await fixture.Attempts.GetLatestAsync(fixture.JobId, stage, CancellationToken.None);
+                    throw new InvalidOperationException($"Host stage diagnostic [{attempt?.ErrorCode}]: {attempt?.ErrorMessage}", exception);
+                }
+                finally
+                {
+                    if (!host.HasExited) { host.Kill(entireProcessTree: true); await host.WaitForExitAsync(); }
+                    await output;
+                    await error;
+                }
+            }
+        }
+        finally
+        {
+            File.Delete(source);
+            if (Directory.Exists(tools)) Directory.Delete(tools, true);
+        }
+    }
+
+    private static Process StartContainerHost(string workspace, string ffmpeg)
+    {
+        ProcessStartInfo start = new("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, RedirectStandardError = true };
+        start.ArgumentList.Add(Environment.GetEnvironmentVariable("CONTAINER_HOST_DLL")!);
+        start.WorkingDirectory = "/opt/video-factory/render-host";
+        start.Environment["Paths__WorkspaceRoot"] = workspace;
+        start.Environment["Storage__DataRoot"] = ".";
+        start.Environment["Storage__MinimumFreeBytes"] = "1";
+        start.Environment["FFmpeg__FfmpegPath"] = ffmpeg;
+        start.Environment["Worker__HeartbeatIntervalSeconds"] = "1";
+        start.Environment["Worker__LeaseTimeoutSeconds"] = "3";
+        start.Environment["Worker__PollIntervalSeconds"] = "1";
+        start.Environment["Telegram__BotToken"] = "123456:container-acceptance-placeholder";
+        start.Environment["Telegram__AllowedUserId"] = "123456789";
+        start.Environment["AiApi__Provider"] = "deepseek";
+        start.Environment["AiApi__ApiKey"] = "container-acceptance-placeholder";
+        start.Environment["AiApi__Model"] = "deepseek-flash";
+        start.Environment["Logging__LogLevel__VideoFactory.Bot.Telegram.TelegramPollingService"] = "None";
+        return Process.Start(start)!;
+    }
+
+    private static async Task<int> WaitForHostChildAsync(Process host, string childName)
+    {
+        using CancellationTokenSource deadline = new(TimeSpan.FromSeconds(60));
+        while (!host.HasExited)
+        {
+            foreach (Process child in Process.GetProcesses())
+            {
+                using (child)
+                {
+                    try
+                    {
+                        string parent = File.ReadLines($"/proc/{child.Id}/status").Single(line => line.StartsWith("PPid:", StringComparison.Ordinal));
+                        if (int.Parse(parent[5..].Trim(), System.Globalization.CultureInfo.InvariantCulture) == host.Id
+                            && File.ResolveLinkTarget($"/proc/{child.Id}/exe", false)?.Name.StartsWith(childName, StringComparison.Ordinal) == true)
+                            return child.Id;
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+            await Task.Delay(20, deadline.Token);
+        }
+        throw new Xunit.Sdk.XunitException($"Host exited before starting {childName}; exit code {host.ExitCode}.");
+    }
+
     [MediaAcceptanceTheory]
     [InlineData("speech.mp4", null, 1)]
     [InlineData("speech.mp4", "landscape-short.mp4", 2)]
@@ -60,6 +197,12 @@ public sealed class TelegramToDeliveryAcceptanceTests
             : [Path.Combine(mediaRoot!, firstSource), Path.Combine(mediaRoot!, secondSource)];
         return RunPositiveFlowAsync(sources, null, expectedUsedSourceCount, expectAudibleOutput: true);
     }
+
+    [WhisperMediaAcceptanceFact]
+    public Task SpeechWithRealWhisperReachesVerifiedDelivery() =>
+        RunPositiveFlowAsync(
+            [Path.Combine(Environment.GetEnvironmentVariable("ACCEPTANCE_MEDIA_ROOT")!, "speech.mp4")],
+            Environment.GetEnvironmentVariable("WHISPER_TEST_PYTHON")!, 1, expectAudibleOutput: true);
 
     [MediaAcceptanceFact]
     public Task RepeatedTakeIsExcludedFromDeliveredMp4() =>
@@ -181,11 +324,12 @@ public sealed class TelegramToDeliveryAcceptanceTests
         MontageQualityAssertions.RequireNonBlack("delivered MP4 middle frame", middleFrame, 10);
         MediaDecodeResult decode = await fixture.Decode.VerifyAsync(new MediaDecodeRequest(finalPath, TimeSpan.FromMinutes(2), 65_536), CancellationToken.None);
         Assert.True(decode.IsSuccess, decode.ErrorMessage);
+        // Отдельная секунда реальной речи может быть паузой; наличие звука проверяем по всей дорожке.
         ToneMeasurement audioSample = await MediaMeasurements.MeasureToneAsync(
             new SystemProcessRunner(),
             finalPath,
-            TimeSpan.FromSeconds(1),
-            TimeSpan.FromSeconds(1),
+            TimeSpan.Zero,
+            TimeSpan.FromTicks(probe.Metadata.DurationMicroseconds * 10),
             CancellationToken.None);
         if (expectAudibleOutput)
             Assert.True(audioSample.RmsDecibels > -60, $"Expected audible output, got {audioSample.RmsDecibels:0.##} dBFS.");
@@ -452,6 +596,7 @@ public sealed class TelegramToDeliveryAcceptanceTests
 
         public async ValueTask DisposeAsync()
         {
+            if (Environment.GetEnvironmentVariable("ACCEPTANCE_RETAIN_ARTIFACTS") == "1") return;
             try { Directory.Delete(Root, true); } catch { await Task.CompletedTask; }
         }
 
@@ -601,6 +746,29 @@ public sealed class MediaAcceptanceTheoryAttribute : TheoryAttribute
         {
             Skip = "Set ACCEPTANCE_MEDIA_ROOT after running scripts/Prepare-AcceptanceMedia.ps1.";
         }
+    }
+}
+
+/// <summary>Включает SIGTERM-приёмку только в явно подготовленном Linux-контейнере.</summary>
+public sealed class ContainerHostTheoryAttribute : TheoryAttribute
+{
+    /// <summary>Пропускает сценарий без опубликованного Host и изолированной тестовой среды.</summary>
+    public ContainerHostTheoryAttribute()
+    {
+        if (!OperatingSystem.IsLinux() || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CONTAINER_HOST_DLL")))
+            Skip = "Set CONTAINER_HOST_DLL in the network-isolated linux-tests image.";
+    }
+}
+
+/// <summary>Включает сквозную проверку настоящего Whisper только при подготовленных медиа и интерпретаторе.</summary>
+public sealed class WhisperMediaAcceptanceFactAttribute : FactAttribute
+{
+    /// <summary>Отмечает отсутствие внешних предпосылок как пропуск, а не успешную подмену транскрипции.</summary>
+    public WhisperMediaAcceptanceFactAttribute()
+    {
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ACCEPTANCE_MEDIA_ROOT"))
+            || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WHISPER_TEST_PYTHON")))
+            Skip = "Set ACCEPTANCE_MEDIA_ROOT and WHISPER_TEST_PYTHON for the real Whisper delivery scenario.";
     }
 }
 

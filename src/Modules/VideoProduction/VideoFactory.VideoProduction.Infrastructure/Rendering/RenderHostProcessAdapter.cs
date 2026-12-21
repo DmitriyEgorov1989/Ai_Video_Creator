@@ -116,7 +116,9 @@ public sealed class RenderHostProcessAdapter : IRenderHostAdapter
 
         string expectedPath = Path.GetFullPath(request.ExpectedOutputPath);
         string actualPath = Path.GetFullPath(completedPath);
-        if (!string.Equals(expectedPath, actualPath, StringComparison.OrdinalIgnoreCase))
+        StringComparison pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        if (!string.Equals(expectedPath, actualPath, pathComparison))
         {
             return RenderHostResult.Failed(
                 "render.output_path_mismatch",

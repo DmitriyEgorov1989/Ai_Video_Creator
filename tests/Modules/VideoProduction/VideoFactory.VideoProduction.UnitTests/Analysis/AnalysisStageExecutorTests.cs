@@ -15,6 +15,35 @@ namespace VideoFactory.VideoProduction.UnitTests.Analysis;
 
 public sealed class AnalysisStageExecutorTests
 {
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task ProcessCancellationIsNotAStageRetry(int sourceCount)
+    {
+        string root = Path.Combine(Path.GetTempPath(), "analysis-cancel-" + Guid.NewGuid());
+        Directory.CreateDirectory(root);
+        try
+        {
+            JobId jobId = JobId.New();
+            ArtifactId original = ArtifactId.New();
+            await File.WriteAllBytesAsync(Path.Combine(root, "master.mp4"), [1]);
+            FakeArtifactStore artifacts = new(Original(jobId, original, "original.mp4"),
+                Master(jobId, original, ArtifactId.New(), "master.mp4"));
+            FakePublisher publisher = new();
+            AnalysisStageExecutor executor = new(new FakeAnalysisService(null, "process.cancelled"), publisher, artifacts, root);
+            ArtifactId[] sources = sourceCount == 1 ? [original] : [original, ArtifactId.New()];
+
+            StageExecutionResult result = await executor.ExecuteAsync(CreateJob(jobId, sources), CancellationToken.None);
+
+            Assert.Equal(StageExecutionKind.Cancelled, result.Kind);
+            Assert.Equal("process.cancelled", result.ErrorCode);
+            Assert.Equal("failed", result.ErrorMessage);
+            Assert.Null(publisher.JobId);
+            Assert.Null(publisher.Aggregate);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public async Task AnalyzesEveryMasterAndPublishesOrderedV3Aggregate()
     {
@@ -394,7 +423,7 @@ public sealed class AnalysisStageExecutorTests
         }
     });
 
-    private sealed class FakeAnalysisService(AnalysisResult? analysis) : IAnalysisService
+    private sealed class FakeAnalysisService(AnalysisResult? analysis, string errorCode = "analysis.failed") : IAnalysisService
     {
         public AnalysisRequest? Request { get; private set; }
 
@@ -402,7 +431,7 @@ public sealed class AnalysisStageExecutorTests
         {
             Request = request;
             return Task.FromResult<AnalysisExecutionResult>(analysis is null
-                ? new AnalysisExecutionResult.Failed("analysis.failed", "failed")
+                ? new AnalysisExecutionResult.Failed(errorCode, "failed")
                 : new AnalysisExecutionResult.Succeeded(analysis));
         }
     }

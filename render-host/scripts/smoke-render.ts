@@ -194,6 +194,7 @@ function createV6Request(): RenderRequest {
     transition: "Cut",
   });
   assert.equal(base.schemaVersion, 2);
+  base.plan.captions.words[0].text = "Проверка локального шрифта";
   const plan: EditPlanV6 = {
     ...base.plan as EditPlanV5,
     schemaVersion: 6,

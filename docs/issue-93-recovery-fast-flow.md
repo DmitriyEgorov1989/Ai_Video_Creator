@@ -61,6 +61,30 @@ dotnet run --project src/VideoFactory.Bot -- delivery-reconcile `
 For `--resolution=confirmed`, also provide `--message=<remote-message-id>`,
 `--sha256=<uploaded-sha256>`, and `--size=<uploaded-size-bytes>`.
 
+## Завершение восстановленной доставки
+
+Штатный `/resend` сохраняет историческое состояние Job. Если Job завершился
+ошибкой именно на Delivery, после ручной сверки и успешной повторной отправки
+владелец может явно завершить его отдельной локальной операцией:
+
+```powershell
+dotnet run --project src/VideoFactory.Bot -- delivery-complete --job=<job-guid>
+```
+
+Оператор предварительно останавливает единственный polling Host и другие команды
+доставки этой установки. Операция проверяет final через существующий artifact seam,
+успешную receipt V2 для того же Job/Variant/artifact/получателя, непустой remote
+message ID, фактические SHA-256 и размер. Незавершённый `sending` блокирует переход.
+После проверки выполняется конкурентно проверяемый переход Failed/Delivery →
+Completed/Delivery. Повторный запуск проверяет тот же барьер и возвращает
+`AlreadyCompleted`. Другие состояния восстановлению этой командой не подлежат.
+
+Команда не запускает hosted services, не применяет миграции и не отправляет файл.
+Исходные failed stage attempts, receipt и финансовые записи сохраняются. Код выхода:
+0 — завершено или уже завершено, 1 — отказ проверки/конфликт/отсутствие существующей
+БД, 2 — неверные аргументы или конфигурация. После операции Evidence собирается
+в новый файл обычной командой `acceptance-evidence`.
+
 ## Уточнения по ревью #96 и #98
 
 `VideoDeliveryResult.Outcome` различает `Confirmed`, `ConfirmedFailure` и

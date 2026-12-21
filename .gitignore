@@ -13,6 +13,7 @@ dist/
 .cache/
 .remotion/
 render-host/public/render-assets/
+render-host/public/fonts/
 render-host/.smoke/
 
 # Python
@@ -39,6 +40,7 @@ final/
 .env
 .env.*
 !.env.example
+!.env.docker.example
 appsettings.Local.json
 appsettings.Development.local.json
 

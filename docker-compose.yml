@@ -1,0 +1,59 @@
+services:
+  video-factory:
+    image: ai-video-factory:local
+    build:
+      context: .
+      target: runtime
+    platform: linux/amd64
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 60s
+    env_file:
+      - path: .env.docker
+        required: false
+    environment:
+      Paths__WorkspaceRoot: /workspace
+      Storage__DataRoot: data
+      Whisper__PythonPath: /opt/venv/bin/python
+      Whisper__WorkerPath: /opt/video-factory/scripts/whisper-worker.py
+      Remotion__NodePath: /usr/local/bin/node
+      Remotion__RenderHostPath: /opt/video-factory/render-host/dist/cli.js
+      WHISPER_MODEL_PATH: /models/whisper-small
+    volumes:
+      - workspace:/workspace
+      - whisper-model:/models/whisper-small:ro
+      - credentials:/credentials
+    healthcheck:
+      test: ["CMD", "/opt/venv/bin/python", "/opt/video-factory/scripts/container-health.py"]
+      interval: 30s
+      timeout: 20s
+      start_period: 60s
+      retries: 3
+    # Initial bounds; confirm the whole process tree with the acceptance fixture.
+    cpus: 4
+    mem_limit: 8g
+    pids_limit: 512
+    shm_size: 1g
+    tmpfs:
+      - /tmp:size=1073741824,mode=1777
+      - /opt/video-factory/render-host/public/render-assets:size=1073741824,uid=1654,gid=1654,mode=0700
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+
+  # One-off preparation utility, never an additional orchestrator or polling Host.
+  model-download:
+    image: ai-video-factory:local
+    profiles: [tools]
+    entrypoint: ["/opt/venv/bin/hf"]
+    command: ["download", "Systran/faster-whisper-small", "--local-dir", "/models/whisper-small"]
+    volumes:
+      - whisper-model:/models/whisper-small
+
+volumes:
+  workspace:
+  whisper-model:
+  credentials:

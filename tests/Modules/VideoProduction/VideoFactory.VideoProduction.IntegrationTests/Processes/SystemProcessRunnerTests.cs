@@ -133,16 +133,15 @@ public sealed class SystemProcessRunnerTests
             Path.GetTempPath(),
             $"process-runner-child-{Guid.NewGuid():N}.pid");
 
+        Task<ProcessExecutionResult> execution = RunAsync(
+            "spawn-child", [pidFile], timeout: TimeSpan.FromSeconds(5));
         try
         {
-            ProcessExecutionResult result = await RunAsync(
-                "spawn-child",
-                [pidFile],
-                timeout: TimeSpan.FromMilliseconds(500));
+            int childPid = await WaitForPidAsync(pidFile);
+            ProcessExecutionResult result = await execution;
 
             Assert.Equal(ProcessExecutionStatus.TimedOut, result.Status);
 
-            int childPid = await WaitForPidAsync(pidFile);
             await WaitUntilAsync(
                 () => !IsProcessRunning(childPid),
                 TimeSpan.FromSeconds(3));
@@ -151,6 +150,8 @@ public sealed class SystemProcessRunnerTests
         }
         finally
         {
+            await execution;
+            File.Delete(pidFile + ".tmp");
             if (File.Exists(pidFile))
             {
                 File.Delete(pidFile);
@@ -165,15 +166,17 @@ public sealed class SystemProcessRunnerTests
             Path.GetTempPath(),
             $"process-runner-child-{Guid.NewGuid():N}.pid");
 
+        using CancellationTokenSource cancellation = new();
+        Task<ProcessExecutionResult> execution = new SystemProcessRunner().RunAsync(
+            CreateRequest("spawn-child", [pidFile], TimeSpan.FromSeconds(30)),
+            cancellation.Token);
         try
         {
-            using CancellationTokenSource cancellation = new(TimeSpan.FromMilliseconds(500));
-            ProcessExecutionResult result = await new SystemProcessRunner().RunAsync(
-                CreateRequest("spawn-child", [pidFile], TimeSpan.FromSeconds(30)),
-                cancellation.Token);
+            int childPid = await WaitForPidAsync(pidFile);
+            cancellation.Cancel();
+            ProcessExecutionResult result = await execution;
 
             Assert.Equal(ProcessExecutionStatus.Cancelled, result.Status);
-            int childPid = await WaitForPidAsync(pidFile);
             await WaitUntilAsync(
                 () => !IsProcessRunning(childPid),
                 TimeSpan.FromSeconds(3));
@@ -182,6 +185,9 @@ public sealed class SystemProcessRunnerTests
         }
         finally
         {
+            cancellation.Cancel();
+            await execution;
+            File.Delete(pidFile + ".tmp");
             if (File.Exists(pidFile))
             {
                 File.Delete(pidFile);
@@ -233,11 +239,12 @@ public sealed class SystemProcessRunnerTests
 
     private static async Task<int> WaitForPidAsync(string pidFile)
     {
+        int pid = 0;
         await WaitUntilAsync(
-            () => File.Exists(pidFile),
+            () => File.Exists(pidFile) && int.TryParse(File.ReadAllText(pidFile), out pid) && pid > 0,
             TimeSpan.FromSeconds(3));
 
-        return int.Parse(await File.ReadAllTextAsync(pidFile));
+        return pid;
     }
 
     private static async Task WaitUntilAsync(

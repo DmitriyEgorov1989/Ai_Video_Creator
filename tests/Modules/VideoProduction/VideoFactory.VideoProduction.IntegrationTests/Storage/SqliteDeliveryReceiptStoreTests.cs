@@ -2,11 +2,65 @@ using Microsoft.Data.Sqlite;
 using VideoFactory.VideoProduction.Application.Delivery;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Infrastructure.Storage;
+using VideoFactory.VideoProduction.Application.Jobs.CreateJob;
+using VideoFactory.VideoProduction.Domain.Jobs;
 
 namespace VideoFactory.VideoProduction.IntegrationTests.Storage;
 
 public sealed class SqliteDeliveryReceiptStoreTests
 {
+    [Fact]
+    public async Task RecoveredDeliveryCompletionSurvivesReopeningSqliteWithoutChangingReceipts()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), $"complete-delivery-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(directory);
+        try
+        {
+            string path = Path.Combine(directory, "final.mp4");
+            await File.WriteAllBytesAsync(path, [1, 2, 3]);
+            const string hash = "039058c6f2c0cb492c533b0a4d14ef77cc0f78abccced5287d84a1a2011cfb81";
+            string connectionString = $"Data Source={Path.Combine(directory, "jobs.sqlite")}";
+            await new SqliteMigrationRunner(connectionString).InitializeAsync(CancellationToken.None);
+            JobId job = JobId.New();
+            VariantId variant = VariantId.New();
+            ArtifactId artifact = ArtifactId.New();
+            await SeedDeliveryIdentityAsync(connectionString, job, variant, [(artifact, hash, 3)], failedDelivery: true);
+            IDeliveryReceiptStore receipts = new SqliteDeliveryReceiptStore(connectionString);
+            Guid failedId = Guid.NewGuid();
+            await receipts.AppendAsync(new(failedId, job, variant, artifact, 42, null, "failed",
+                "delivery.unknown_result", "Owner confirmed absence."), CancellationToken.None);
+            Guid confirmedId = Guid.NewGuid();
+            await receipts.AppendAsync(new(confirmedId, job, variant, artifact, 42, "message-42", "succeeded",
+                null, null, hash, 3), CancellationToken.None);
+            RecoverDeliveredJobUseCase useCase = new(new SqliteJobStateStore(connectionString),
+                new RecoveryArtifactSource(new(artifact, path)), receipts);
+
+            DeliveryRecoveryResult first = await useCase.ExecuteAsync(job, CancellationToken.None);
+            DeliveryRecoveryResult second = await new RecoverDeliveredJobUseCase(new SqliteJobStateStore(connectionString),
+                new RecoveryArtifactSource(new(artifact, path)), new SqliteDeliveryReceiptStore(connectionString))
+                .ExecuteAsync(job, CancellationToken.None);
+
+            Assert.Equal(DeliveryRecoveryStatus.Completed, first.Status);
+            Assert.Equal(DeliveryRecoveryStatus.AlreadyCompleted, second.Status);
+            Assert.Equal(JobStatus.Completed, (await new SqliteJobStateStore(connectionString).GetAsync(job, CancellationToken.None))!.Progress.Status);
+            DeliveryReceipt confirmed = Assert.IsType<DeliveryReceipt>(await receipts.FindConfirmedAsync(job, variant, artifact, 42, CancellationToken.None));
+            Assert.Equal(confirmedId, confirmed.ReceiptId);
+            Assert.Equal(DeliveryReconciliationResult.AlreadyReconciled,
+                await receipts.ReconcileAsync(new(failedId, DeliveryReconciliationResolution.Failed, null, null, null, "Check history"), CancellationToken.None));
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            Directory.Delete(directory, true);
+        }
+    }
+
+    private sealed class RecoveryArtifactSource(RepeatDeliveryArtifact artifact) : IRepeatDeliveryArtifactSource
+    {
+        public Task<RepeatDeliveryArtifactResult> GetVerifiedAsync(JobCreationRecord job, CancellationToken token) =>
+            Task.FromResult<RepeatDeliveryArtifactResult>(new RepeatDeliveryArtifactResult.Succeeded(artifact));
+    }
+
     [Fact]
     public async Task HasSucceededRequiresMatchingSuccessfulReceipt()
     {
@@ -34,6 +88,7 @@ public sealed class SqliteDeliveryReceiptStoreTests
                 "succeeded", null, null), CancellationToken.None, receiptFormatVersion: 1);
 
             Assert.True(await store.HasSucceededAsync(jobId, variantId, artifactId, 42, CancellationToken.None));
+            Assert.Null(await ((IDeliveryReceiptStore)store).FindConfirmedAsync(jobId, variantId, artifactId, 42, CancellationToken.None));
 
             await InsertAsync(connectionString, new DeliveryReceipt(
                 Guid.NewGuid(), jobId, variantId, malformedArtifactId, 42, "malformed-message",
@@ -49,6 +104,13 @@ public sealed class SqliteDeliveryReceiptStoreTests
             Assert.True(await store.HasSucceededAsync(jobId, variantId, artifactId, 42, CancellationToken.None));
             Assert.False(await store.HasSucceededAsync(jobId, variantId, artifactId, 43, CancellationToken.None));
             Assert.False(await store.HasSucceededAsync(jobId, variantId, ArtifactId.New(), 42, CancellationToken.None));
+            IDeliveryReceiptStore confirmedReader = store;
+            DeliveryReceipt confirmed = Assert.IsType<DeliveryReceipt>(await confirmedReader.FindConfirmedAsync(
+                jobId, variantId, artifactId, 42, CancellationToken.None));
+            Assert.Equal("message-1", confirmed.RemoteMessageId);
+            Assert.Equal(uploadedSha256, confirmed.UploadedSha256);
+            Assert.Equal(123, confirmed.UploadedSizeBytes);
+            Assert.Null(await confirmedReader.FindConfirmedAsync(jobId, variantId, artifactId, 43, CancellationToken.None));
 
             await using SqliteConnection connection = new(connectionString);
             await connection.OpenAsync();
@@ -228,7 +290,8 @@ public sealed class SqliteDeliveryReceiptStoreTests
         string connectionString,
         JobId jobId,
         VariantId variantId,
-        IReadOnlyList<(ArtifactId Id, string Hash, long Size)> artifacts)
+        IReadOnlyList<(ArtifactId Id, string Hash, long Size)> artifacts,
+        bool failedDelivery = false)
     {
         await using SqliteConnection connection = new(connectionString);
         await connection.OpenAsync();
@@ -239,15 +302,21 @@ public sealed class SqliteDeliveryReceiptStoreTests
             command.CommandText = """
                 INSERT INTO jobs (
                     job_id, source_artifact_id, comment, requested_mode, captions_enabled, music_enabled,
-                    status, stage, created_at, updated_at, active_variant_id)
-                VALUES ($jobId, $sourceId, 'test', 0, 0, 0, 3, 8, $now, $now, $variantId);
+                    status, stage, created_at, updated_at, active_variant_id, telegram_user_id)
+                VALUES ($jobId, $sourceId, 'test', 0, 0, 0, $status, 8, $now, $now, $variantId, $owner);
                 INSERT INTO variants (variant_id, job_id, created_at, updated_at)
                 VALUES ($variantId, $jobId, $now, $now);
+                INSERT INTO artifacts (artifact_id, job_id, artifact_type, relative_path, size_bytes, created_at)
+                VALUES ($sourceId, $jobId, 'OriginalVideo', 'source/' || $sourceId || '.mp4', 1, $now);
+                INSERT INTO job_sources (job_id, source_artifact_id, source_order, created_at)
+                VALUES ($jobId, $sourceId, 0, $now);
                 """;
             command.Parameters.AddWithValue("$jobId", jobId.ToString());
             command.Parameters.AddWithValue("$sourceId", ArtifactId.New().ToString());
             command.Parameters.AddWithValue("$variantId", variantId.ToString());
             command.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+            command.Parameters.AddWithValue("$status", failedDelivery ? 4 : 3);
+            command.Parameters.AddWithValue("$owner", failedDelivery ? 42 : DBNull.Value);
             await command.ExecuteNonQueryAsync();
         }
 

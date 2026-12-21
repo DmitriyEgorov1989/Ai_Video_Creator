@@ -17,6 +17,32 @@ public sealed class SqliteDeliveryReceiptStore : IDeliveryReceiptStore
     }
 
     /// <inheritdoc />
+    public async Task<DeliveryReceipt?> FindConfirmedAsync(JobId jobId, VariantId variantId, ArtifactId artifactId,
+        long recipientId, CancellationToken cancellationToken)
+    {
+        await using SqliteConnection connection = new(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using SqliteCommand command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT receipt_id, remote_message_id, error_code, error_message, uploaded_sha256, uploaded_size_bytes
+            FROM delivery_receipts
+            WHERE job_id = $jobId AND variant_id = $variantId AND artifact_id = $artifactId
+              AND recipient_id = $recipientId AND status = 'succeeded' AND receipt_format_version = 2
+            ORDER BY created_at DESC, receipt_id DESC LIMIT 1;
+            """;
+        command.Parameters.AddWithValue("$jobId", jobId.ToString());
+        command.Parameters.AddWithValue("$variantId", variantId.ToString());
+        command.Parameters.AddWithValue("$artifactId", artifactId.ToString());
+        command.Parameters.AddWithValue("$recipientId", recipientId);
+        await using SqliteDataReader reader = await command.ExecuteReaderAsync(cancellationToken);
+        if (!await reader.ReadAsync(cancellationToken) || !Guid.TryParse(reader.GetString(0), out Guid receiptId)) return null;
+        return new DeliveryReceipt(receiptId, jobId, variantId, artifactId, recipientId,
+            reader.IsDBNull(1) ? null : reader.GetString(1), "succeeded",
+            reader.IsDBNull(2) ? null : reader.GetString(2), reader.IsDBNull(3) ? null : reader.GetString(3),
+            reader.IsDBNull(4) ? null : reader.GetString(4), reader.IsDBNull(5) ? null : reader.GetInt64(5));
+    }
+
+    /// <inheritdoc />
     public async Task<DeliveryIntentStart> TryStartAsync(
         DeliveryIntent intent,
         CancellationToken cancellationToken)

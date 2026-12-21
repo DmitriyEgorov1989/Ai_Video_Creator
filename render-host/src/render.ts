@@ -11,6 +11,10 @@ import { RemotionRoot } from "./entry.js";
 import { validateAssetFiles, validateRenderExecution, validateRenderRequest } from "./validate.js";
 
 const renderHostRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// Host CPU/RAM discovery can exceed Docker quotas; bound pages and decoded-frame memory explicitly.
+const renderConcurrency = 2;
+const offthreadVideoThreads = 2;
+const offthreadVideoCacheSizeInBytes = 256 * 1024 * 1024;
 
 export async function readRenderRequest(path: string): Promise<RenderRequest> {
   const content = await readFile(resolve(path), "utf8");
@@ -105,7 +109,13 @@ export async function renderRequest(request: RenderRequest): Promise<void> {
       }),
     }));
     emit({ type: "progress", stage: "bundle", percent: 100 });
-    const composition = await withRemotionDiagnosticsOnStderr(() => selectComposition({ serveUrl, id: "dynamic", inputProps: renderRequestWithUrls as unknown as Record<string, unknown> }));
+    const composition = await withRemotionDiagnosticsOnStderr(() => selectComposition({
+      serveUrl,
+      id: "dynamic",
+      inputProps: renderRequestWithUrls as unknown as Record<string, unknown>,
+      offthreadVideoThreads,
+      offthreadVideoCacheSizeInBytes,
+    }));
     const configuredComposition = {
       ...composition,
       width: request.plan.output.width,
@@ -122,6 +132,9 @@ export async function renderRequest(request: RenderRequest): Promise<void> {
       videoBitrate: toRemotionBitrate(request.encoding.videoBitrateBitsPerSecond),
       audioBitrate: toRemotionBitrate(request.encoding.audioBitrateBitsPerSecond),
       outputLocation: temporaryOutput,
+      concurrency: renderConcurrency,
+      offthreadVideoThreads,
+      offthreadVideoCacheSizeInBytes,
       inputProps: renderRequestWithUrls as unknown as Record<string, unknown>,
       onProgress: ({ progress }) => emit({ type: "progress", stage: "render", percent: Math.round(progress * 100) }),
     }));

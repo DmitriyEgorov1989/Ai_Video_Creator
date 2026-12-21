@@ -54,6 +54,17 @@ public static class VideoFactoryHost
         bool cleanupMode = args.Length > 0 && args[0] == "cleanup";
         bool acceptanceMode = args.Length > 0 && args[0] == "acceptance-evidence";
         bool reconciliationMode = args.Length > 0 && args[0] == "delivery-reconcile";
+        bool completionMode = args.Length > 0 && args[0] == "delivery-complete";
+        string[] completionJobs = completionMode ? args.Skip(1)
+            .Where(argument => argument.StartsWith("--job=", StringComparison.Ordinal)).ToArray() : [];
+        string? completionJob = completionJobs.Length == 1 ? completionJobs[0][6..] : null;
+        if (completionMode && (completionJobs.Length != 1 || !Guid.TryParse(completionJob, out Guid completionId)
+            || completionId == Guid.Empty || args.Skip(1).Any(argument => !argument.StartsWith("--job=", StringComparison.Ordinal)
+                && !(argument.StartsWith("--", StringComparison.Ordinal) && argument.Contains(':') && argument.Contains('=')))))
+        {
+            Console.Error.WriteLine("Use 'delivery-complete --job=<guid>' followed by configuration switches.");
+            return 2;
+        }
         string[] acceptanceJobs = acceptanceMode ? args.Skip(1)
             .Where(argument => argument.StartsWith("--job=", StringComparison.Ordinal)).ToArray() : [];
         string[] acceptanceOutputs = acceptanceMode ? args.Skip(1)
@@ -114,9 +125,9 @@ public static class VideoFactoryHost
             Console.Error.WriteLine("Use 'cleanup [--apply]' followed by --Section:Key=value configuration switches.");
             return 2;
         }
-        if (!diagnosticMode && !acceptanceMode && !reconciliationMode && (cleanupMode ? args.Skip(1) : args).Any(argument => !argument.StartsWith("-", StringComparison.Ordinal)))
+        if (!diagnosticMode && !acceptanceMode && !reconciliationMode && !completionMode && (cleanupMode ? args.Skip(1) : args).Any(argument => !argument.StartsWith("-", StringComparison.Ordinal)))
         {
-            Console.Error.WriteLine("Unknown command. Use 'diagnose', 'cleanup [--apply]', 'acceptance-evidence', 'delivery-reconcile' or host configuration switches.");
+            Console.Error.WriteLine("Unknown command. Use 'diagnose', 'cleanup [--apply]', 'acceptance-evidence', 'delivery-reconcile', 'delivery-complete' or host configuration switches.");
             return 2;
         }
 
@@ -125,6 +136,7 @@ public static class VideoFactoryHost
             : acceptanceMode ? args.Skip(1).Where(argument => !argument.StartsWith("--job=", StringComparison.Ordinal)
                 && !argument.StartsWith("--output=", StringComparison.Ordinal)).ToArray()
             : reconciliationMode ? args.Skip(1).Where(argument => argument.Contains(':') && argument.Contains('=')).ToArray()
+            : completionMode ? args.Skip(1).Where(argument => !argument.StartsWith("--job=", StringComparison.Ordinal)).ToArray()
             : args;
         HostApplicationBuilder builder = Host.CreateApplicationBuilder(hostArgs);
         string? dotEnvPath = DotEnvLoader.Find(builder.Environment.ContentRootPath);
@@ -135,7 +147,7 @@ public static class VideoFactoryHost
         ConfigureLogging(builder);
         builder.Services.AddVideoFactoryConfiguration(
             builder.Configuration,
-            validateOnStart: !diagnosticMode && !cleanupMode && !acceptanceMode && !reconciliationMode);
+            validateOnStart: !diagnosticMode && !cleanupMode && !acceptanceMode && !reconciliationMode && !completionMode);
         builder.Services.AddSingleton<IJobSignal, InMemoryJobSignal>();
         builder.Services.AddSingleton<IProcessRunner, SystemProcessRunner>();
         builder.Services.AddSingleton<IStorageBudget>(services =>
@@ -675,7 +687,34 @@ public static class VideoFactoryHost
 
         if (diagnosticMode)
         {
-             return await RunDiagnosticsAsync(host.Services, logger, cancellationToken);
+              return await RunDiagnosticsAsync(host.Services, logger, cancellationToken);
+        }
+
+        if (completionMode)
+        {
+            try
+            {
+                StorageOptions storage = host.Services.GetRequiredService<IOptions<StorageOptions>>().Value;
+                string database = Path.Combine(BuildWorkspaceRoot(host.Services), storage.DataRoot, storage.DatabaseFileName);
+                if (!File.Exists(database))
+                {
+                    logger.LogError("Delivery completion requires an existing migrated database.");
+                    return 1;
+                }
+                RecoverDeliveredJobUseCase recovery = new(
+                    host.Services.GetRequiredService<IJobStateStore>(),
+                    host.Services.GetRequiredService<IRepeatDeliveryArtifactSource>(),
+                    host.Services.GetRequiredService<IDeliveryReceiptStore>());
+                DeliveryRecoveryResult result = await recovery.ExecuteAsync(new JobId(Guid.Parse(completionJob!)), cancellationToken);
+                logger.LogInformation("Delivery completion result: {Status}, code={ErrorCode}", result.Status, result.ErrorCode);
+                return result.Status == DeliveryRecoveryStatus.Rejected ? 1 : 0;
+            }
+            catch (OptionsValidationException) { return 2; }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            {
+                logger.LogError("Delivery completion failed: {ErrorType}", exception.GetType().Name);
+                return 1;
+            }
         }
 
         if (acceptanceMode)

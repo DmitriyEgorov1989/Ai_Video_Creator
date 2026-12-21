@@ -158,8 +158,11 @@ public sealed class AnalysisService : IAnalysisService
                 firstSpeechByText[key] = id;
         }
 
-        foreach (MasterRange range in ranges.OrderBy(static range => range.StartMicroseconds))
+        foreach (MasterRange candidate in ranges.OrderBy(static range => range.StartMicroseconds))
         {
+            long end = Math.Min(candidate.EndMicroseconds, request.OriginalDurationMicroseconds);
+            if (end <= candidate.StartMicroseconds) continue;
+            MasterRange range = new(candidate.StartMicroseconds, end);
             SegmentId id = CreateSegmentId(request.MasterAssetId, range);
             ImmutableArray<SegmentId> speechIds = speech
                 .Where(item => Overlaps(item.Interval, range))
@@ -192,7 +195,7 @@ public sealed class AnalysisService : IAnalysisService
                 id,
                 new SourceMapping(
                     request.OriginalAssetId,
-                    MapToOriginal(range, request),
+                    MapToOriginal(range),
                     request.MasterAssetId,
                     range))
             {
@@ -228,26 +231,9 @@ public sealed class AnalysisService : IAnalysisService
             .Trim()
             .ToUpperInvariant();
 
-    private static OriginalRange MapToOriginal(
-        MasterRange range,
-        AnalysisRequest request)
-    {
-        decimal ratio = (decimal)request.OriginalDurationMicroseconds /
-                        request.MasterDurationMicroseconds;
-        long start = checked((long)Math.Round(
-            range.StartMicroseconds * ratio,
-            MidpointRounding.AwayFromZero));
-        long end = checked((long)Math.Round(
-            range.EndMicroseconds * ratio,
-            MidpointRounding.AwayFromZero));
-
-        if (end <= start)
-        {
-            end = checked(start + 1);
-        }
-
-        return new OriginalRange(start, Math.Min(end, request.OriginalDurationMicroseconds));
-    }
+    // Нормализация FPS/rotation не изменяет скорость; padding контейнера не задаёт масштаб времени.
+    private static OriginalRange MapToOriginal(MasterRange range) =>
+        new(range.StartMicroseconds, range.EndMicroseconds);
 
     private static SegmentId CreateSegmentId(ArtifactId masterId, MasterRange range)
     {

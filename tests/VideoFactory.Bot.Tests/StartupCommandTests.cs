@@ -8,6 +8,27 @@ namespace VideoFactory.Bot.Tests;
 
 public sealed class StartupCommandTests
 {
+    [Theory]
+    [InlineData("--job=not-a-guid")]
+    [InlineData("--job=00000000000000000000000000000000")]
+    public async Task DeliveryCompletionRejectsInvalidJob(string argument) =>
+        Assert.Equal(2, await VideoFactoryHost.RunAsync(["delivery-complete", argument]));
+
+    [Fact]
+    public async Task DeliveryCompletionRequiresExistingStorageWithoutStartingTelegram()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"delivery-completion-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            int code = await VideoFactoryHost.RunAsync(["delivery-complete", $"--job={Guid.NewGuid()}",
+                $"--Paths:WorkspaceRoot={root}", "--Storage:DataRoot=data"]);
+            Assert.Equal(1, code);
+            Assert.False(Directory.Exists(Path.Combine(root, "data")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
     [Fact]
     public async Task CleanupCommandPreviewsAndAppliesRetentionWithoutTelegram()
     {

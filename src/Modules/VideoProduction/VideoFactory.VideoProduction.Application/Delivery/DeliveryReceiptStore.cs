@@ -101,6 +101,16 @@ public abstract record DeliveryIntentStart
 /// <summary>Сохраняет результат каждой попытки доставки.</summary>
 public interface IDeliveryReceiptStore
 {
+    /// <summary>Возвращает последнюю успешную receipt V2 для точной идентичности доставки.</summary>
+    /// <param name="jobId">Идентификатор Job.</param>
+    /// <param name="variantId">Идентификатор Variant.</param>
+    /// <param name="artifactId">Идентификатор final MP4.</param>
+    /// <param name="recipientId">Идентификатор владельца-получателя.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>Receipt или <see langword="null"/>, если проверяемое подтверждение отсутствует; legacy V1 не подходит.</returns>
+    Task<DeliveryReceipt?> FindConfirmedAsync(JobId jobId, VariantId variantId, ArtifactId artifactId,
+        long recipientId, CancellationToken cancellationToken) => Task.FromResult<DeliveryReceipt?>(null);
+
     /// <summary>Атомарно проверяет recovery-state и сохраняет новое намерение до внешней отправки.</summary>
     /// <param name="intent">Намерение и актуальная идентичность итогового артефакта.</param>
     /// <param name="cancellationToken">Токен отмены.</param>

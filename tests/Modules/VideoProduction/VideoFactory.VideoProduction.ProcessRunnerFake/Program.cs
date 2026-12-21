@@ -72,7 +72,9 @@ static async Task<int> SpawnChildAsync(string pidFile)
     startInfo.ArgumentList.Add("child-loop");
 
     using Process child = Process.Start(startInfo)!;
-    await File.WriteAllTextAsync(pidFile, child.Id.ToString());
+    string temporaryPid = pidFile + ".tmp";
+    await File.WriteAllTextAsync(temporaryPid, child.Id.ToString());
+    File.Move(temporaryPid, pidFile);
     await child.WaitForExitAsync();
     return 0;
 }

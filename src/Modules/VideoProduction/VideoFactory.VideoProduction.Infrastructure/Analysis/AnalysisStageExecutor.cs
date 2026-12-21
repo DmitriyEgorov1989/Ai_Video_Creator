@@ -116,6 +116,8 @@ public sealed class AnalysisStageExecutor : IJobStageExecutor
 
         if (analyzed is AnalysisExecutionResult.Failed failed)
         {
+            if (failed.ErrorCode == "process.cancelled")
+                return StageExecutionResult.Cancelled(failed.ErrorCode, failed.ErrorMessage);
             return failed.ErrorCode == "analysis.validation_failed"
                 ? StageExecutionResult.Permanent(failed.ErrorCode, failed.ErrorMessage)
                 : StageExecutionResult.Retryable(failed.ErrorCode, failed.ErrorMessage);
@@ -208,9 +210,13 @@ public sealed class AnalysisStageExecutor : IJobStageExecutor
             new AnalysisRequest(original.ArtifactId, master.ArtifactId, masterPath, originalDuration, masterDuration),
             cancellationToken);
         if (analyzed is AnalysisExecutionResult.Failed failed)
+        {
+            if (failed.ErrorCode == "process.cancelled")
+                return StageExecutionResult.Cancelled(failed.ErrorCode, failed.ErrorMessage);
             return failed.ErrorCode == "analysis.validation_failed"
                 ? StageExecutionResult.Permanent(failed.ErrorCode, failed.ErrorMessage)
                 : StageExecutionResult.Retryable(failed.ErrorCode, failed.ErrorMessage);
+        }
         AnalysisResult analysis = ((AnalysisExecutionResult.Succeeded)analyzed).Analysis;
         AnalysisArtifactPublishResult published = await artifactPublisher.PublishSourceAsync(
             jobId, analysis, master.Sha256, cancellationToken);

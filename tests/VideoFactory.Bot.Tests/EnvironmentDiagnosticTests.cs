@@ -62,6 +62,20 @@ public sealed class EnvironmentDiagnosticTests : IDisposable
     }
 
     [Fact]
+    public async Task RunAsyncReportsPythonThatCannotStart()
+    {
+        RecordingProcessRunner processRunner = new("configured-python");
+        EnvironmentDiagnostic diagnostic = CreateDiagnostic(
+            new Dictionary<string, string?> { ["Whisper:PythonPath"] = "configured-python" },
+            processRunner);
+
+        DiagnosticReport report = await diagnostic.RunAsync(CancellationToken.None);
+
+        Assert.Contains(report.Checks, check => check.Name == "python-runtime"
+            && check.Status == DiagnosticStatus.Failed && check.Message == "Runtime could not start.");
+    }
+
+    [Fact]
     public async Task RunAsyncStartsConfiguredRenderHostEntryPoint()
     {
         Directory.CreateDirectory(Path.Combine(tempDirectory, "render-host", "dist"));
@@ -103,7 +117,7 @@ public sealed class EnvironmentDiagnosticTests : IDisposable
         return new EnvironmentDiagnostic(configuration, processRunner: processRunner);
     }
 
-    private sealed class RecordingProcessRunner : IProcessRunner
+    private sealed class RecordingProcessRunner(string? failingExecutable = null) : IProcessRunner
     {
         public List<ProcessStartRequest> Requests { get; } = [];
 
@@ -112,6 +126,12 @@ public sealed class EnvironmentDiagnosticTests : IDisposable
             CancellationToken cancellationToken)
         {
             Requests.Add(request);
+            if (request.FileName == failingExecutable)
+            {
+                return Task.FromResult(new ProcessExecutionResult(
+                    ProcessExecutionStatus.StartFailed, null, string.Empty, string.Empty,
+                    "process.start_failed", "Runtime could not start.", false, false));
+            }
             return Task.FromResult(new ProcessExecutionResult(
                 ProcessExecutionStatus.Succeeded,
                 0,
