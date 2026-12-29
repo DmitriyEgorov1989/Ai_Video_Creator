@@ -13,6 +13,40 @@ namespace VideoFactory.VideoProduction.IntegrationTests.StyleProfiles;
 public sealed class LocalStyleReferenceAnalyzerTests
 {
     [Fact]
+    public async Task CaptionRefreshExtractsFramesWithoutCallingAudioAnalysis()
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"caption-frames-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            string path = Path.Combine(root, "source.mp4");
+            var runner = new SystemProcessRunner();
+            var generated = await runner.RunAsync(new ProcessStartRequest("ffmpeg",
+                ["-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=c=black:s=360x640:r=30:d=1",
+                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo", "-t", "1", "-c:v", "libx264", "-c:a", "aac", path],
+                TimeSpan.FromSeconds(30), 65536), CancellationToken.None);
+            Assert.True(generated.IsSuccess);
+            var analyzer = new LocalStyleReferenceAnalyzer(new FfprobeMediaProbe(runner, "ffprobe"),
+                new FfmpegSceneBoundaryDetector(runner, "ffmpeg", TimeSpan.FromSeconds(30), 65536), runner,
+                "ffmpeg", TimeSpan.FromSeconds(30), 65536, audioQualityAnalyzer: new ForbiddenAudioAnalysis());
+            string hash = Convert.ToHexStringLower(SHA256.HashData(await File.ReadAllBytesAsync(path)));
+
+            var result = Assert.IsType<StyleReferenceAnalysisResult.Succeeded>(await analyzer.AnalyzeAsync(
+                new(path, hash, root, "frames", VisualFramesOnly: true), CancellationToken.None));
+
+            Assert.NotEmpty(result.Analysis.Frames);
+            Assert.Equal(StyleMetricStatus.Unknown, result.Analysis.Speech.WordsPerMinute.Status);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class ForbiddenAudioAnalysis : IOutputAudioQualityAnalyzer
+    {
+        public Task<OutputAudioQualityResult> AnalyzeAsync(OutputAudioQualityRequest request, CancellationToken token) =>
+            throw new InvalidOperationException("Caption refresh must not analyze audio.");
+    }
+
+    [Fact]
     public async Task SyntheticHardCutsProduceExpectedShotCountCutsPerMinuteAndOpeningDuration()
     {
         string root = Path.Combine(Path.GetTempPath(), $"style-reference-{Guid.NewGuid():N}");
@@ -64,7 +98,7 @@ public sealed class LocalStyleReferenceAnalyzerTests
                 cvAnalyzer: new PythonStyleReferenceCvAnalyzer(
                     runner,
                     "ffmpeg",
-                    "python",
+                    Environment.GetEnvironmentVariable("WHISPER_TEST_PYTHON") ?? "python",
                     Path.Combine(AppContext.BaseDirectory, "style-reference-cv-worker.py"),
                     TimeSpan.FromSeconds(30),
                     1_048_576));
@@ -111,8 +145,8 @@ public sealed class LocalStyleReferenceAnalyzerTests
             {
                 Assert.Equal(Path.GetFileName(frame.RelativePath), frame.RelativePath);
                 Assert.DoesNotContain("..", frame.RelativePath, StringComparison.Ordinal);
-                Assert.InRange(frame.WidthPixels, 1, 320);
-                Assert.InRange(frame.HeightPixels, 1, 320);
+                Assert.Equal(360, frame.WidthPixels);
+                Assert.Equal(640, frame.HeightPixels);
                 string framePath = Path.Combine(frameOutputDirectory, frame.RelativePath);
                 Assert.True(File.Exists(framePath));
                 await using FileStream stream = File.OpenRead(framePath);

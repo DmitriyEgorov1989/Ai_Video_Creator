@@ -156,6 +156,10 @@ public sealed record AnalysisResult(
     ImmutableArray<Scene> Scenes,
     ImmutableArray<AllowedSegment> AllowedSegments)
 {
+    /// <summary>Неподвижные интервалы master в Analysis V4; null означает отсутствие измерения, пустой массив — отсутствие обнаруженной статичности.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ImmutableArray<MasterRange>? StaticIntervals { get; init; }
+
     /// <summary>Дополнительные признаки Analysis V2; для V1 содержит пустой набор.</summary>
     public AnalysisFeatureSet Features { get; init; } = AnalysisFeatureSet.Empty;
 }
@@ -173,7 +177,12 @@ public sealed record AnalysisSource(
     ImmutableArray<SpeechSegment> Speech,
     ImmutableArray<MasterRange> Pauses,
     ImmutableArray<Scene> Scenes,
-    AnalysisFeatureSet Features);
+    AnalysisFeatureSet Features)
+{
+    /// <summary>Измерения исходного Analysis V4 для проверки ожидаемой неподвижности; null означает отсутствие измерений. Поле не входит в сохраняемый legacy-контракт V3.</summary>
+    [System.Text.Json.Serialization.JsonIgnore]
+    public ImmutableArray<MasterRange>? StaticIntervals { get; init; }
+}
 
 /// <summary>Содержит агрегированный source-scoped результат Analysis V3.</summary>
 /// <param name="SchemaVersion">Версия схемы; для этого контракта равна <c>3</c>.</param>

@@ -1,5 +1,5 @@
 import type React from "react";
-import type { CaptionPreset, EditPlanV5, EditPlanV6 } from "../contracts.js";
+import type { CaptionAppearance, CaptionPreset, EditPlanV5, EditPlanV6 } from "../contracts.js";
 
 type Palette = EditPlanV5["presentation"]["palette"];
 type CaptionLayout = EditPlanV5["presentation"]["captions"]["layout"];
@@ -28,6 +28,29 @@ export function paletteTokens(palette: Palette): PaletteTokens {
 
 export function fontFamilyForPreset(fontPreset: EditPlanV6["presentation"]["fontPreset"]): string {
   return fontPreset;
+}
+
+export function captionAppearancePresentation(appearance: CaptionAppearance, width: number, height: number, outputFraction = 0): React.CSSProperties {
+  const recipe = appearance.recipe;
+  const area = appearance.placements?.find(item => outputFraction >= item.startFraction && outputFraction < item.endFraction) ?? recipe;
+  const color = recipe.backgroundRgb;
+  const rgb = [1, 3, 5].map(offset => Number.parseInt(color.slice(offset, offset + 2), 16));
+  const stroke = appearance.borderWidthHeightFraction * height;
+  return {
+    position: "absolute", left: area.leftFraction * width, top: area.topFraction * height,
+    width: area.widthFraction * width, height: area.heightFraction * height,
+    right: "auto", bottom: "auto", padding: 0, borderRadius: 0, border: "none", boxSizing: "border-box",
+    fontSize: recipe.fontSizeHeightFraction * height,
+    fontFamily: appearance.fontPreset === "RobotoCondensed" ? "Roboto Condensed" : appearance.fontPreset === "PTSerif" ? "PT Serif" : appearance.fontPreset,
+    fontStyle: appearance.italic ? "italic" : "normal",
+    fontWeight: recipe.weight === "Bold" ? 700 : recipe.weight === "Medium" ? 500 : 400,
+    color: recipe.foregroundRgb, textAlign: "center", lineHeight: 1.15,
+    backgroundColor: `rgba(${rgb.join(",")},${recipe.backgroundOpacityFraction})`,
+    WebkitTextStroke: recipe.border === "Outline" ? `${stroke}px ${color}` : "0px transparent",
+    textShadow: recipe.border === "Shadow" ? `${stroke}px ${stroke}px ${stroke * 2}px ${color}` : "none",
+    paintOrder: "stroke fill", textTransform: recipe.casing === "Uppercase" ? "uppercase" : "none",
+    WebkitLineClamp: recipe.maximumLines, overflow: "hidden",
+  };
 }
 
 export function captionTokenPresentation(

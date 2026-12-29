@@ -440,7 +440,9 @@ internal static class RenderRequestContractProjection
         object serializedPlan = revision.Presentation?.StyleExecution is not null
             && revision.Presentation.StyleProfile is not null
             && revision.Audit is not null
-            ? BuildV6Plan(plan, revision.Presentation, revision.Audit, renderSources)
+            ? revision.Presentation.CaptionAppearance is not null
+                ? BuildV7Plan(plan, revision.Presentation, revision.Audit, renderSources)
+                : BuildV6Plan(plan, revision.Presentation, revision.Audit, renderSources)
             : revision.Presentation?.StyleProfile is not null && revision.Audit is not null
             ? BuildV5Plan(plan, revision.Presentation, revision.Audit, renderSources)
             : revision.Presentation is not null && revision.Audit is not null
@@ -528,6 +530,15 @@ internal static class RenderRequestContractProjection
                     durationMicroseconds = renderSources[mapping.MasterAssetId].DurationMicroseconds
                 }),
             JsonOptions);
+        return document;
+    }
+
+    private static JsonNode BuildV7Plan(EditPlan plan, ReelsPresentationPlan presentation, EditPlanAudit audit,
+        IReadOnlyDictionary<ArtifactId, VerifiedRenderAsset> renderSources)
+    {
+        JsonObject document = BuildV6Plan(plan, presentation, audit, renderSources).AsObject();
+        document["schemaVersion"] = 7;
+        document["captionAppearance"] = JsonSerializer.SerializeToNode(presentation.CaptionAppearance, JsonOptions);
         return document;
     }
 

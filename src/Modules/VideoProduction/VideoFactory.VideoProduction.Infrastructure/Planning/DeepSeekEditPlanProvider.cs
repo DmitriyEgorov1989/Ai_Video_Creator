@@ -121,7 +121,8 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
             ],
             new DeepSeekResponseFormat("json_object"),
             options.MaxOutputTokens,
-            false);
+            false,
+            new DeepSeekThinking("disabled"));
 
         using HttpRequestMessage httpRequest = new(HttpMethod.Post, "chat/completions")
         {
@@ -203,7 +204,8 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
             options);
         try
         {
-            DeepSeekChoice choice = ValidateChoices(providerResponse.Choices, actualCostUsd);
+            DeepSeekChoice choice = ValidateChoices(providerResponse.Choices, actualCostUsd,
+                usage.CompletionTokens, options.MaxOutputTokens);
             string content = choice.Message!.Content!;
             DeepSeekPlanDocument plan = JsonSerializer.Deserialize<DeepSeekPlanDocument>(content, JsonOptions)
                 ?? throw new JsonException("Structured plan is empty.");
@@ -220,7 +222,7 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
         {
             return new ProviderPlanResult.InvalidResponse(
                 InvalidResponseErrorCode,
-                InvalidStructuredResponseMessage,
+                $"{InvalidStructuredResponseMessage} Structured plan JSON is invalid.",
                 actualCostUsd);
         }
         catch (InvalidProviderResponseException exception)
@@ -268,7 +270,9 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
 
     private static DeepSeekChoice ValidateChoices(
         IReadOnlyList<DeepSeekChoice?>? choices,
-        decimal actualCostUsd)
+        decimal actualCostUsd,
+        int completionTokens,
+        int maxOutputTokens)
     {
         if (choices is null || choices.Count == 0 || choices.Any(choice => choice is null))
         {
@@ -276,13 +280,17 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
         }
 
         DeepSeekChoice choice = choices[0]!;
+        if (string.Equals(choice.FinishReason, "length", StringComparison.Ordinal))
+            throw InvalidResponse(actualCostUsd, FormattableString.Invariant(
+                $"Output token limit reached (finish_reason=length; completion_tokens={completionTokens}; max_tokens={maxOutputTokens})."));
         if (choice.Message is null
             || !string.Equals(choice.Message.Role, "assistant", StringComparison.OrdinalIgnoreCase)
-            || string.IsNullOrWhiteSpace(choice.Message.Content)
             || !string.Equals(choice.FinishReason, "stop", StringComparison.Ordinal))
         {
             throw InvalidResponse(actualCostUsd);
         }
+        if (string.IsNullOrWhiteSpace(choice.Message.Content))
+            throw InvalidResponse(actualCostUsd, "Assistant content is empty.");
 
         return choice;
     }
@@ -296,7 +304,7 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
             || plan.VideoClips.Any(clip => !IsValid(clip))
             || plan.Captions.Any(caption => !IsValid(caption)))
         {
-            throw InvalidResponse(actualCostUsd);
+            throw InvalidResponse(actualCostUsd, "Plan schema or required fields are invalid.");
         }
     }
 
@@ -319,8 +327,8 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
         && startFrame >= 0
         && endFrame > startFrame;
 
-    private static InvalidProviderResponseException InvalidResponse(decimal? actualCostUsd = null) =>
-        new(InvalidStructuredResponseMessage, actualCostUsd);
+    private static InvalidProviderResponseException InvalidResponse(decimal? actualCostUsd = null, string? reason = null) =>
+        new(reason is null ? InvalidStructuredResponseMessage : $"{InvalidStructuredResponseMessage} {reason}", actualCostUsd);
 
     private sealed class InvalidProviderResponseException(
         string message,
@@ -443,7 +451,11 @@ public sealed class DeepSeekEditPlanProvider : IEditPlanProvider
         [property: JsonPropertyName("max_tokens")]
         int MaxTokens,
         [property: JsonPropertyName("stream")]
-        bool Stream);
+        bool Stream,
+        [property: JsonPropertyName("thinking")]
+        DeepSeekThinking Thinking);
+
+    private sealed record DeepSeekThinking(string Type);
 
     private sealed record DeepSeekMessage(string Role, string Content);
 

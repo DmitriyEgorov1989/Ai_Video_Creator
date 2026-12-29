@@ -5,6 +5,36 @@ import { resolve } from "node:path";
 import { validateRenderExecution, validateRenderRequest } from "../src/validate.js";
 import type { EditPlan, RenderRequest } from "../src/contracts.js";
 
+test("accepts V7 caption appearance and rejects unsupported presentation data", async () => {
+  const request = validRenderV2Request();
+  const plan = JSON.parse(await readFile(resolve(process.cwd(), "../contracts/fixtures/edit-plan.v6.valid.json"), "utf8"));
+  plan.schemaVersion = 7;
+  plan.captionAppearance = JSON.parse(await readFile(resolve(process.cwd(), "../contracts/fixtures/caption-appearance.v1.valid.json"), "utf8"));
+  request.plan = plan;
+  request.assets = (request.assets as unknown[]).slice(0, 1);
+  assert.deepEqual(validateRenderRequest(request), []);
+  plan.captionAppearance.ownerApproval = {
+    previewSha256: "ae73f938e7f5482d9cbe32265ebfb1fa7e29520915c30dc55eaa93e5e9decfba",
+    approvedAt: "2026-12-24T12:00:00Z",
+  };
+  plan.captionAppearance.confidenceFraction = 0;
+  assert.deepEqual(validateRenderRequest(request), []);
+  plan.captionAppearance.ownerApproval.previewSha256 = "invalid";
+  assert.ok(validateRenderRequest(request).some(item => item.code === "caption_appearance.invalid"));
+  delete plan.captionAppearance.ownerApproval;
+  plan.captionAppearance.fontPreset = "remote-font";
+  assert.ok(validateRenderRequest(request).some(item => item.code === "caption_appearance.invalid"));
+  plan.captionAppearance.fontPreset = "PTSerif";
+  plan.captionAppearance.italic = true;
+  plan.captionAppearance.placements = [
+    {startFraction: 0, endFraction: 0.5, leftFraction: 0.1, topFraction: 0.1, widthFraction: 0.8, heightFraction: 0.2},
+    {startFraction: 0.5, endFraction: 1, leftFraction: 0.1, topFraction: 0.7, widthFraction: 0.8, heightFraction: 0.2},
+  ];
+  assert.deepEqual(validateRenderRequest(request), []);
+  plan.captionAppearance.placements[1].startFraction = 0.4;
+  assert.ok(validateRenderRequest(request).some(item => item.code === "caption_appearance.invalid"));
+});
+
 function validRequest(): RenderRequest & { plan: EditPlan } {
   return {
     schemaVersion: 1,

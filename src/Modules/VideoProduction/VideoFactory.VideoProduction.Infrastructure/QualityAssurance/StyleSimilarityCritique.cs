@@ -45,7 +45,7 @@ public sealed class StyleSimilarityCritique : IStyleSimilarityCritique
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        if (request.StyleProfile.SchemaVersion != StyleProfile.CurrentSchemaVersion
+        if (request.StyleProfile.SchemaVersion < StyleProfile.ReferenceSchemaVersion
             || request.StyleProfile.ReferenceAnalysis is null)
             return Failed("style_similarity.profile_unsupported", "Style Similarity requires a Style Profile V3 reference analysis.");
         if (request.RenderArtifact.ArtifactType != "render-output"

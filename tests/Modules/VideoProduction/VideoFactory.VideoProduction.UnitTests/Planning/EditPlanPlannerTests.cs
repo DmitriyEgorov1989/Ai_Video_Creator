@@ -681,6 +681,65 @@ public sealed class EditPlanPlannerTests
     }
 
     [Fact]
+    public async Task V4CaptionAppearanceIsPinnedIntoApprovedPresentation()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        CaptionAppearance appearance = new(StyleProfileFixture.CreateRecipe([0m, 1m]).Captions,
+            CaptionFontPreset.RobotoCondensed, CaptionHighlightKind.ActiveWord, "#FFFF00", 0.001m, 0.9m, true);
+        fixture.Request = fixture.Request with { StyleProfile = new StyleProfile(
+            StyleProfileFixture.CreateV3(), StyleProfileRevisionId.New(), appearance) };
+
+        var result = Assert.IsType<PlanningResult.Created>(await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+
+        Assert.Equal(appearance, result.Revision.Presentation!.CaptionAppearance);
+        Assert.NotNull(result.Revision.Presentation!.StyleExecution);
+    }
+
+    [Fact]
+    public async Task OwnerApprovedAppearanceIsUsedWithoutIncreasingModelConfidence()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        CaptionAppearance proposal = new(StyleProfileFixture.CreateRecipe([0m, 1m]).Captions,
+            CaptionFontPreset.PTSerif, CaptionHighlightKind.None, "#111111", 0m, 0m, true, italic: true);
+        var options = new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web);
+        var json = System.Text.Json.JsonSerializer.SerializeToNode(proposal, options)!;
+        json["ownerApproval"] = System.Text.Json.Nodes.JsonNode.Parse("""
+            {"previewSha256":"ae73f938e7f5482d9cbe32265ebfb1fa7e29520915c30dc55eaa93e5e9decfba","approvedAt":"2026-12-24T12:00:00Z"}
+            """);
+        proposal = System.Text.Json.JsonSerializer.Deserialize<CaptionAppearance>(json.ToJsonString(), options)!;
+        fixture.Request = fixture.Request with { StyleProfile = new StyleProfile(
+            StyleProfileFixture.CreateV3(), StyleProfileRevisionId.New(), proposal) };
+
+        var result = Assert.IsType<PlanningResult.Created>(await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+        Assert.NotNull(result.Revision.Presentation!.CaptionAppearance);
+        Assert.Equal(0m, result.Revision.Presentation.CaptionAppearance.ConfidenceFraction);
+    }
+
+    [Theory]
+    [InlineData(4_000, 15)]
+    [InlineData(1_000, 60)]
+    public void V3PacingKeepsSourceDurationsInsteadOfLegacyMedian(int medianMilliseconds, int cutsPerMinute)
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Request = fixture.Request with
+        {
+            Settings = new ProductionSettings(null, true, false),
+            StyleProfile = StyleProfileFixture.CreateV3(pacing: new PacingStyleProfile(
+                StyleMetric.Unknown(), StyleMetric.Unknown(), StyleMetric.Known(cutsPerMinute, 1m),
+                StyleMetric.Known(medianMilliseconds, 1m), StyleMetric.Unknown(), StyleMetric.Unknown(),
+                StyleMetric.Known(medianMilliseconds, 1m)))
+        };
+
+        var result = Assert.IsType<PacingDecision>(new PacingDirectorSkill().Evaluate(new EditingContext(
+            fixture.Analysis, fixture.Request.Settings, fixture.Request.Comment,
+            StyleProfile: fixture.Request.StyleProfile)));
+
+        Assert.Equal(EditingDecisionStatus.Applied, result.Status);
+        Assert.Equal([90, 90], result.Shots.Select(shot => shot.Output.DurationFrames));
+        Assert.Equal(180, result.Shots[^1].Output.EndFrame);
+    }
+
+    [Fact]
     public async Task V3ProjectionUsesOneKeyframeForOneFrameMotionShot()
     {
         PlanningFixture fixture = PlanningFixture.Create();
@@ -841,6 +900,98 @@ public sealed class EditPlanPlannerTests
         Assert.Equal(0, fixture.Provider.CreatePlanCount);
     }
 
+    [Fact]
+    public async Task ChronologicalAnalysisOverridesProviderSceneReordering()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Request = fixture.Request with
+        {
+            Settings = new ProductionSettings(null, true, false),
+            Analysis = fixture.Analysis with { SchemaVersion = 4,
+                AllowedSegments = fixture.Analysis.AllowedSegments.Select(segment => segment with { IsApproved = true }).ToImmutableArray() }
+        };
+        fixture.Provider.ReverseClips = true;
+        var result = Assert.IsType<PlanningResult.Created>(await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+        Assert.Equal(new OriginalRange[] { new(1_000_000, 4_000_000), new(5_000_000, 8_000_000) },
+            result.Revision.Plan.Video.Clips.Select(clip => clip.Mapping.Original).ToArray());
+        Assert.Equal(new OutputRange[] { new(0, 90), new(90, 180) }, result.Revision.Plan.Video.Clips.Select(clip => clip.Output).ToArray());
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ChronologicalAnalysisKeepsEveryRetainedSegmentExactlyOnce(bool omit)
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Request = fixture.Request with
+        {
+            Settings = new ProductionSettings(null, true, false),
+            Analysis = fixture.Analysis with { SchemaVersion = 4,
+                Features = new AnalysisFeatureSet(fixture.Analysis.AllowedSegments.Select(segment =>
+                    new SegmentAnalysisFeatures(segment.Id, 0m, 0.5m, 0.5m, 0m, 0m, 1m, "same-shot")).ToImmutableArray()),
+                AllowedSegments = fixture.Analysis.AllowedSegments.Select(segment => segment with { IsApproved = true }).ToImmutableArray() }
+        };
+        fixture.Provider.OmitLastSegment = omit;
+        fixture.Provider.RepeatFirstClip = !omit;
+        var result = Assert.IsType<PlanningResult.Created>(await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+        Assert.Equal(2, result.Revision.Plan.Video.Clips.Length);
+        Assert.Equal(180, result.Revision.Plan.Output.DurationFrames);
+        Assert.Equal(new long[] { 1_000_000, 5_000_000 }, result.Revision.Plan.Video.Clips.Select(clip => clip.Mapping.Original.StartMicroseconds).ToArray());
+    }
+
+    [Fact]
+    public async Task ChronologicalAnalysisPreservesSpeechTimingAndUsesSourceCutsInsteadOfReferenceRhythm()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Request = fixture.Request with
+        {
+            Settings = new ProductionSettings(null, true, false),
+            StyleProfile = StyleProfileFixture.CreateV3(),
+            Analysis = fixture.Analysis with
+            {
+                SchemaVersion = 4,
+                Speech = [new("first", new(0, 3_000_000), [new("first", new(1_000_000, 2_000_000))]),
+                    new("second", new(3_000_000, 6_000_000), [new("second", new(4_000_000, 5_000_000))])],
+                Pauses = [new(0, 1_000_000), new(2_000_000, 4_000_000), new(5_000_000, 6_000_000)],
+                AllowedSegments = fixture.Analysis.AllowedSegments.Select(segment => segment with { IsApproved = true }).ToImmutableArray()
+            }
+        };
+        var result = Assert.IsType<PlanningResult.Created>(await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+        Assert.Equal(180, result.Revision.Plan.Output.DurationFrames);
+        Assert.Equal(new int[] { 90 }, result.Revision.Presentation!.StyleExecution!.HardCutFrames.ToArray());
+        Assert.Equal(new OutputRange[] { new(30, 60), new(120, 150) },
+            result.Revision.Presentation.Captions!.Groups.SelectMany(group => group.Words).Select(word => word.Output).ToArray());
+        Assert.Equal(new string[] { "first", "second" }, result.Revision.Plan.Captions.Items.Select(item => item.Text).ToArray());
+    }
+
+    [Fact]
+    public async Task ChronologicalAnalysisRejectsConflictingExactDurationBeforePaidPlanning()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        fixture.Request = fixture.Request with { Settings = new ProductionSettings(2, true, false),
+            Analysis = fixture.Analysis with { SchemaVersion = 4,
+                AllowedSegments = fixture.Analysis.AllowedSegments.Select(segment => segment with { IsApproved = true }).ToImmutableArray() } };
+        var result = Assert.IsType<PlanningResult.Rejected>(await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+        Assert.Equal("planning.source_duration_conflict", result.ErrorCode);
+        Assert.Equal(0, fixture.Provider.CreatePlanCount);
+    }
+
+    [Fact]
+    public async Task ChronologicalTimelineDoesNotAccumulatePerSegmentFrameRounding()
+    {
+        PlanningFixture fixture = PlanningFixture.Create();
+        var first = fixture.Analysis.AllowedSegments[0];
+        var second = fixture.Analysis.AllowedSegments[1];
+        fixture.Request = fixture.Request with { Settings = new ProductionSettings(null, false, false),
+            StyleProfile = StyleProfileFixture.CreateV3(),
+            Analysis = fixture.Analysis with { SchemaVersion = 4, AllowedSegments = [
+                first with { IsApproved = true, Mapping = first.Mapping with { Master = new(0, 1_020_000), Original = new(1_000_000, 2_020_000) } },
+                second with { IsApproved = true, Mapping = second.Mapping with { Master = new(1_020_000, 2_040_000), Original = new(3_000_000, 4_020_000) } }] } };
+        var result = Assert.IsType<PlanningResult.Created>(await fixture.Planner.PlanAsync(fixture.Request, CancellationToken.None));
+        Assert.Equal(61, result.Revision.Plan.Output.DurationFrames);
+        Assert.Equal(new OutputRange[] { new(0, 30), new(30, 61) }, result.Revision.Plan.Video.Clips.Select(clip => clip.Output).ToArray());
+    }
+
     private sealed class PlanningFixture
     {
         public required ValidPlanFixture Source { get; init; }
@@ -899,6 +1050,7 @@ public sealed class EditPlanPlannerTests
         public bool InvalidStructuredResponse { get; set; }
         public bool InvalidStructuredResponseWithUnknownCost { get; set; }
         public bool ReverseClips { get; set; }
+        public bool RepeatFirstClip { get; set; }
         public string? NetworkFailure { get; set; }
         public HttpStatusCode? NetworkStatusCode { get; set; }
         public bool Timeout { get; set; }
@@ -1015,6 +1167,10 @@ public sealed class EditPlanPlannerTests
                     ActualCostUsd = ActualCostUsd
                 }));
             }
+
+            if (RepeatFirstClip)
+                return Task.FromResult<ProviderPlanResult>(new ProviderPlanResult.Succeeded(response with
+                { VideoClips = response.VideoClips.Add(response.VideoClips[0]), ActualCostUsd = ActualCostUsd }));
 
             return Task.FromResult<ProviderPlanResult>(
                 new ProviderPlanResult.Succeeded(response with { ActualCostUsd = ActualCostUsd }));

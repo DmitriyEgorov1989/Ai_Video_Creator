@@ -1,0 +1,10 @@
+{
+  "recipe": {
+    "leftFraction": 0.1, "topFraction": 0.65, "widthFraction": 0.8, "heightFraction": 0.15,
+    "fontSizeHeightFraction": 0.04, "weight": "Bold", "foregroundRgb": "#FFFFFF",
+    "backgroundRgb": "#000000", "backgroundOpacityFraction": 0, "border": "Outline",
+    "casing": "Uppercase", "animation": "WordByWord", "maximumLines": 1
+  },
+  "fontPreset": "Montserrat", "highlight": "ActiveWord", "highlightRgb": "#FFFF00",
+  "borderWidthHeightFraction": 0.001, "confidenceFraction": 0.9, "fontIsApproximate": true
+}

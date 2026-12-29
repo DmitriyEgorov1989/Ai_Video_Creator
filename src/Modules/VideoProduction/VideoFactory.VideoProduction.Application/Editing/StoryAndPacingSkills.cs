@@ -118,14 +118,17 @@ public sealed class SemanticStorySkill : IEditingSkill
                         : index % 2 == 0 ? StoryRole.Value : StoryRole.Context;
                 return new StorySegment(segment.Id, role, text);
             })
-            .Where(segment => !string.IsNullOrWhiteSpace(segment.Text))
+            .Where(segment => context.Analysis?.SchemaVersion == 4 && context.MultiSourceAnalysis is null
+                || !string.IsNullOrWhiteSpace(segment.Text))
             .ToList();
 
         return segments.Count == 0
             ? new SemanticStoryDecision(Id, Version, EditingDecisionStatus.Unavailable,
                 [new("story.speech_missing", "No allowed segment has linked speech.")], [])
             : new SemanticStoryDecision(Id, Version, EditingDecisionStatus.Applied,
-                [new("story.known_segments_only", "Story structure uses only known segments and transcript text.")],
+                [context.Analysis?.SchemaVersion == 4 && context.MultiSourceAnalysis is null
+                    ? new("story.source_continuity", "Chronological structure retains known source segments, including silent action.")
+                    : new("story.known_segments_only", "Story structure uses only known segments and transcript text.")],
                 segments.ToImmutableArray());
     }
 }
@@ -167,6 +170,7 @@ public sealed class HookBuilderSkill : IEditingSkill
             && StyleProfileProjection.IsTrusted(hook, VisualHookKind.Unknown);
         VisualHookKind? appliedHook = useProfileHook ? hook!.Value : null;
         ImmutableArray<HookCandidate> candidates = story.Segments
+            .Where(segment => !string.IsNullOrWhiteSpace(segment.Text))
             .Where(segment => useProfileHook
                 || segment.Role == StoryRole.Hook
                 || segment.Role == StoryRole.Context)
@@ -230,6 +234,10 @@ public sealed class SmartCutSkill : IEditingSkill
             return new SmartCutDecision(Id, Version, EditingDecisionStatus.Unavailable,
                 [new("cut.analysis_missing", "Analysis is required for Smart Cut.")], []);
         }
+
+        if (context.Analysis?.SchemaVersion == 4 && context.MultiSourceAnalysis is null)
+            return new SmartCutDecision(Id, Version, EditingDecisionStatus.Applied,
+                [new("cut.source_continuity", "Analysis V4 already removed only measured static silence; retained source ranges must remain intact.")], []);
 
         ImmutableHashSet<string> duplicateGroups = context.SegmentFeatures
             .Where(feature => feature.DuplicateGroup is not null)
@@ -392,7 +400,11 @@ public sealed class PacingDirectorSkill : IEditingSkill
         SmartCutDecision? cut = context.PreviousDecisions?.GetValueOrDefault("smart-cut") as SmartCutDecision;
         IReadOnlyDictionary<SegmentId, SourceMapping>? effectiveMappings = cut?.Edits
             .ToDictionary(edit => edit.SegmentId, edit => edit.Mapping);
-        StyleProfile? profile = context.StyleProfile;
+        // V3 накладывает нормализованный ритм после построения source timeline.
+        // Legacy-длительности каждого фрагмента здесь потребовали бы растяжения или повторения исходника.
+        bool chronological = analysis?.SchemaVersion == 4 && context.MultiSourceAnalysis is null;
+        StyleProfile? profile = chronological || context.StyleProfile?.ReferenceAnalysis is not null
+            ? null : context.StyleProfile;
         decimal? medianShotMilliseconds = profile is null
             ? null
             : StyleProfileProjection.TrustedValue(profile.Pacing.MedianShotDurationMilliseconds);
@@ -406,16 +418,19 @@ public sealed class PacingDirectorSkill : IEditingSkill
             medianShotMilliseconds,
             cutsPerMinute);
         int cursor = 0;
-        long selectedDuration = context.Settings.TargetDurationSeconds is int targetSeconds
+        long selectedDuration = chronological ? long.MaxValue : context.Settings.TargetDurationSeconds is int targetSeconds
             ? targetSeconds * 1_000_000L
             : analysis is null
                 ? context.AllowedSegments.Sum(segment => segment.Mapping.Master.DurationMicroseconds)
                 : new ReelsProfileCatalog().SelectSemanticDurationMicroseconds(analysis, effectiveMappings);
         long cumulativeDuration = 0;
         ImmutableArray<PacingShot>.Builder shots = ImmutableArray.CreateBuilder<PacingShot>();
-        for (int index = 0; index < context.AllowedSegments.Length; index++)
+        var sourceSegments = chronological
+            ? context.AllowedSegments.Where(segment => segment.IsApproved).OrderBy(segment => segment.Mapping.Original.StartMicroseconds).ToImmutableArray()
+            : context.AllowedSegments;
+        for (int index = 0; index < sourceSegments.Length; index++)
         {
-            AllowedSegment segment = context.AllowedSegments[index];
+            AllowedSegment segment = sourceSegments[index];
             SourceMapping mapping = effectiveMappings?.GetValueOrDefault(segment.Id) ?? segment.Mapping;
             if (index > 0 && cumulativeDuration >= selectedDuration)
                 break;
@@ -423,6 +438,8 @@ public sealed class PacingDirectorSkill : IEditingSkill
                 mapping.Master.DurationMicroseconds,
                 index == 0 ? openingShotMilliseconds ?? targetShotMilliseconds : targetShotMilliseconds);
             int duration = TimelineMath.ToNearestFrameCount(outputDurationMicroseconds, new FrameRate(30, 1));
+            if (chronological)
+                duration = Math.Max(1, checked((int)((cumulativeDuration + mapping.Master.DurationMicroseconds) * 30L / 1_000_000L)) - cursor);
             OutputRange output = new(cursor, cursor + duration);
             shots.Add(new(segment.Id, output,
                 index == 0 || context.Settings.Tempo == EditTempo.Dynamic && index % 2 == 1,

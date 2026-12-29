@@ -78,7 +78,7 @@ public sealed class SqliteMigrationTests
             command.CommandText = "SELECT revision_id FROM user_style_profile_selections WHERE telegram_user_id = 123;";
             Assert.Equal("revision-v2", await command.ExecuteScalarAsync());
             command.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'style_profile_revisions';";
-            Assert.Contains("schema_version IN (1, 2, 3)", (string)(await command.ExecuteScalarAsync())!);
+            Assert.Contains("schema_version IN (1, 2, 3, 4)", (string)(await command.ExecuteScalarAsync())!);
             command.CommandText = "SELECT COUNT(*) FROM pragma_index_list('style_profile_revisions') WHERE name = 'ix_style_profile_revisions_profile_created';";
             Assert.Equal(1L, (long)(await command.ExecuteScalarAsync())!);
             command.CommandText = "SELECT COUNT(*) FROM pragma_foreign_key_list('style_profile_revisions');";
@@ -165,7 +165,7 @@ public sealed class SqliteMigrationTests
             await reader.DisposeAsync();
 
             command.CommandText = "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'style_profile_revisions';";
-            Assert.Contains("schema_version IN (1, 2, 3)", (string)(await command.ExecuteScalarAsync())!);
+            Assert.Contains("schema_version IN (1, 2, 3, 4)", (string)(await command.ExecuteScalarAsync())!);
             command.CommandText = "PRAGMA foreign_key_check;";
             Assert.Null(await command.ExecuteScalarAsync());
         }
@@ -203,7 +203,7 @@ public sealed class SqliteMigrationTests
             await runner.InitializeAsync(CancellationToken.None);
 
             command.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
-            Assert.Equal(24L, (long)(await command.ExecuteScalarAsync())!);
+            Assert.Equal(25L, (long)(await command.ExecuteScalarAsync())!);
             command.CommandText = "SELECT comment FROM jobs WHERE job_id = 'existing-job';";
             Assert.Equal("keep", await command.ExecuteScalarAsync());
             command.CommandText = "SELECT relative_path FROM artifacts WHERE artifact_id = 'existing-artifact';";
@@ -535,7 +535,7 @@ public sealed class SqliteMigrationTests
                 await using SqliteCommand journalCommand = connection.CreateCommand();
                 journalCommand.CommandText = "SELECT COUNT(*) FROM schema_migrations;";
                 long migrationCount = (long)(await journalCommand.ExecuteScalarAsync())!;
-                 Assert.Equal(24, migrationCount);
+                 Assert.Equal(25, migrationCount);
 
                  await using SqliteCommand jobStyleColumnsCommand = connection.CreateCommand();
                  jobStyleColumnsCommand.CommandText = """

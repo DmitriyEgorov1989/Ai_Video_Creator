@@ -46,7 +46,7 @@ public sealed record StyleProfileProvenance
 }
 
 /// <summary>
-/// Представляет неизменяемую ревизию проверенного пользовательского профиля монтажа V1, V2 или V3.
+    /// Представляет неизменяемую ревизию проверенного пользовательского профиля монтажа V1–V4.
 /// </summary>
 public sealed record StyleProfile
 {
@@ -56,8 +56,11 @@ public sealed record StyleProfile
     /// <summary>Версия JSON-контракта с закрытой editing recipe.</summary>
     public const int RecipeSchemaVersion = 2;
 
-    /// <summary>Текущая версия JSON-контракта профиля с owned reference analysis.</summary>
-    public const int CurrentSchemaVersion = 3;
+    /// <summary>Версия профиля с owned reference analysis без оформления субтитров.</summary>
+    public const int ReferenceSchemaVersion = 3;
+
+    /// <summary>Текущая версия профиля с оформлением субтитров.</summary>
+    public const int CurrentSchemaVersion = 4;
 
     /// <summary>Получает версию JSON-контракта.</summary>
     public int SchemaVersion { get; }
@@ -96,6 +99,20 @@ public sealed record StyleProfile
     /// <summary>Получает разрешённые измерения эталона для V3 или <see langword="null" /> для V1/V2.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ReferenceStyleAnalysis? ReferenceAnalysis { get; }
+
+    /// <summary>Оформление субтитров V4 или <see langword="null"/>, если не определено; отсутствует у V1–V3.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CaptionAppearance? CaptionAppearance { get; }
+
+    /// <summary>Создаёт новую V4-ревизию профиля с сохранением измерений и идентичности библиотеки.</summary>
+    /// <param name="source">Исходный профиль V3/V4; не <see langword="null"/>.</param>
+    /// <param name="revisionId">Новый идентификатор неизменяемой ревизии.</param>
+    /// <param name="captionAppearance">Проверенное оформление или <see langword="null"/> при недоступном измерении.</param>
+    public StyleProfile(StyleProfile source, StyleProfileRevisionId revisionId, CaptionAppearance? captionAppearance)
+        : this(CurrentSchemaVersion, (source ?? throw new ArgumentNullException(nameof(source))).Id, revisionId, source.Pacing, source.Speech, source.Visual,
+            source.Captions, source.Transitions, source.Audio, source.Provenance, null, source.ReferenceAnalysis, null, captionAppearance)
+    {
+    }
 
     /// <summary>Получает детерминированный SHA-256 значений профиля и версий анализаторов в lowercase hex.</summary>
     public string Fingerprint { get; }
@@ -201,13 +218,13 @@ public sealed record StyleProfile
         IEnumerable<StyleProfileProvenance> provenance,
         ReferenceStyleAnalysis referenceAnalysis)
         : this(
-            CurrentSchemaVersion, id, revisionId, pacing, speech, visual, captions, transitions, audio,
+            ReferenceSchemaVersion, id, revisionId, pacing, speech, visual, captions, transitions, audio,
             provenance, editingRecipe: null, referenceAnalysis, fingerprint: null)
     {
     }
 
-    /// <summary>Восстанавливает V1, V2 или V3 из JSON и проверяет fingerprint и versioned payload.</summary>
-    /// <param name="schemaVersion">Версия контракта <c>1</c>, <c>2</c> или <c>3</c>.</param>
+    /// <summary>Восстанавливает V1–V4 из JSON и проверяет fingerprint и versioned payload.</summary>
+    /// <param name="schemaVersion">Версия контракта от <c>1</c> до <c>4</c>.</param>
     /// <param name="id">Идентификатор профиля.</param>
     /// <param name="revisionId">Идентификатор ревизии.</param>
     /// <param name="pacing">Секция ритма; <see langword="null" /> недопустим.</param>
@@ -220,6 +237,7 @@ public sealed record StyleProfile
     /// <param name="fingerprint">Ожидаемый SHA-256 профиля; <see langword="null" /> недопустим.</param>
     /// <param name="editingRecipe">Recipe для V2 или <see langword="null" /> для V1/V3.</param>
     /// <param name="referenceAnalysis">Owned analysis для V3 или <see langword="null" /> для V1/V2.</param>
+    /// <param name="captionAppearance">Оформление для V4 или <see langword="null"/> при недоступном измерении.</param>
     [JsonConstructor]
     public StyleProfile(
         int schemaVersion,
@@ -234,7 +252,8 @@ public sealed record StyleProfile
         ImmutableArray<StyleProfileProvenance> provenance,
         string fingerprint,
         EditingRecipe? editingRecipe = null,
-        ReferenceStyleAnalysis? referenceAnalysis = null)
+        ReferenceStyleAnalysis? referenceAnalysis = null,
+        CaptionAppearance? captionAppearance = null)
         : this(
             schemaVersion,
             id,
@@ -248,7 +267,7 @@ public sealed record StyleProfile
             (IEnumerable<StyleProfileProvenance>)provenance,
             editingRecipe,
             referenceAnalysis,
-            fingerprint)
+            fingerprint, captionAppearance)
     {
         ArgumentNullException.ThrowIfNull(fingerprint);
     }
@@ -266,17 +285,20 @@ public sealed record StyleProfile
         IEnumerable<StyleProfileProvenance> provenance,
         EditingRecipe? editingRecipe,
         ReferenceStyleAnalysis? referenceAnalysis,
-        string? fingerprint)
+        string? fingerprint,
+        CaptionAppearance? captionAppearance = null)
     {
-        if (schemaVersion is not (LegacySchemaVersion or RecipeSchemaVersion or CurrentSchemaVersion))
+        if (schemaVersion is not (LegacySchemaVersion or RecipeSchemaVersion or ReferenceSchemaVersion or CurrentSchemaVersion))
             throw new ArgumentOutOfRangeException(nameof(schemaVersion));
         if (schemaVersion == LegacySchemaVersion && editingRecipe is not null
             || schemaVersion == RecipeSchemaVersion && editingRecipe is null
-            || schemaVersion == CurrentSchemaVersion && editingRecipe is not null)
+            || schemaVersion >= ReferenceSchemaVersion && editingRecipe is not null)
             throw new ArgumentException("Style profile recipe does not match its schema version.", nameof(editingRecipe));
-        if (schemaVersion == CurrentSchemaVersion && referenceAnalysis is null
-            || schemaVersion != CurrentSchemaVersion && referenceAnalysis is not null)
+        if (schemaVersion >= ReferenceSchemaVersion && referenceAnalysis is null
+            || schemaVersion < ReferenceSchemaVersion && referenceAnalysis is not null)
             throw new ArgumentException("Reference analysis does not match the style profile schema version.", nameof(referenceAnalysis));
+        if (schemaVersion != CurrentSchemaVersion && captionAppearance is not null)
+            throw new ArgumentException("Caption appearance requires Style Profile V4.", nameof(captionAppearance));
         if (id.IsEmpty) throw new ArgumentException("Style profile ID cannot be empty.", nameof(id));
         if (revisionId.IsEmpty) throw new ArgumentException("Style profile revision ID cannot be empty.", nameof(revisionId));
         ArgumentNullException.ThrowIfNull(pacing);
@@ -291,10 +313,10 @@ public sealed record StyleProfile
             throw new ArgumentException("At least one provenance entry is required.", nameof(provenance));
         if (provenanceItems.Any(item => item is null))
             throw new ArgumentException("Provenance entries cannot be null.", nameof(provenance));
-        if (schemaVersion == CurrentSchemaVersion
+        if (schemaVersion == ReferenceSchemaVersion
             && (captions.Layout.Value != CaptionLayout.Unknown || captions.Layout.ConfidenceFraction != 0m))
             throw new ArgumentException("Style Profile V3 cannot contain measured caption layout.", nameof(captions));
-        if (schemaVersion == CurrentSchemaVersion && transitions.DominantKind.Value != TransitionKind.Cut)
+        if (schemaVersion >= ReferenceSchemaVersion && transitions.DominantKind.Value != TransitionKind.Cut)
             throw new ArgumentException("Style Profile V3 supports hard cuts only.", nameof(transitions));
 
         SchemaVersion = schemaVersion;
@@ -309,6 +331,7 @@ public sealed record StyleProfile
         Provenance = provenanceItems;
         EditingRecipe = editingRecipe;
         ReferenceAnalysis = referenceAnalysis;
+        CaptionAppearance = captionAppearance;
         Fingerprint = StyleProfileFingerprint.Compute(this);
         if (fingerprint is not null && !string.Equals(Fingerprint, fingerprint, StringComparison.Ordinal))
             throw new ArgumentException("Style profile fingerprint does not match its content.", nameof(fingerprint));

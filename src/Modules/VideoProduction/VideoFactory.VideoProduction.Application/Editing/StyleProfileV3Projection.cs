@@ -10,14 +10,19 @@ internal static class StyleProfileV3Projection
 {
     internal const int ProjectionVersion = 1;
 
-    internal static StyleExecutionProjection Create(StyleProfile profile, EditPlan plan)
+    internal static StyleExecutionProjection Create(StyleProfile profile, EditPlan plan, bool preserveSourceTiming = false)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(plan);
         ReferenceStyleAnalysis analysis = profile.ReferenceAnalysis
             ?? throw new ArgumentException("Style Profile V3 reference analysis is required.", nameof(profile));
 
-        if (plan.Output.DurationFrames < analysis.Shots.Length)
+        var sourceShots = preserveSourceTiming
+            ? plan.Video.Clips.Select(clip => new ReferenceStyleShot(
+                clip.Output.StartFrame / (decimal)plan.Output.DurationFrames,
+                clip.Output.EndFrame / (decimal)plan.Output.DurationFrames, ReferenceMotionCategory.Static)).ToArray()
+            : analysis.Shots.ToArray();
+        if (plan.Output.DurationFrames < sourceShots.Length)
         {
             throw new PlanConstructionException(
                 "planning.style_source_insufficient",
@@ -28,11 +33,13 @@ internal static class StyleProfileV3Projection
         List<StyleExecutionShot> shots = [];
         List<int> hardCuts = [];
         List<EditingDecisionReason> fallbacks = [];
+        if (preserveSourceTiming)
+            fallbacks.Add(new("style.source_continuity", "Source order and timing take precedence over reference shot rhythm and motion."));
         int startFrame = 0;
-        for (int index = 0; index < analysis.Shots.Length; index++)
+        for (int index = 0; index < sourceShots.Length; index++)
         {
-            ReferenceStyleShot source = analysis.Shots[index];
-            int endFrame = index == analysis.Shots.Length - 1
+            ReferenceStyleShot source = sourceShots[index];
+            int endFrame = index == sourceShots.Length - 1
                 ? plan.Output.DurationFrames
                 : (int)decimal.Round(
                     source.EndFraction * plan.Output.DurationFrames,
@@ -58,12 +65,17 @@ internal static class StyleProfileV3Projection
             startFrame = endFrame;
         }
 
-        if (analysis.Captions.Status == ReferenceCaptionAvailabilityStatus.Unavailable)
+        if (analysis.Captions.Status == ReferenceCaptionAvailabilityStatus.Unavailable
+            && profile.CaptionAppearance?.OwnerApproval is null
+            && profile.CaptionAppearance is not { ConfidenceFraction: >= StyleProfileProjection.MinimumConfidenceFraction })
         {
             fallbacks.Add(new EditingDecisionReason(
                 "style.caption_measurement_unavailable",
                 $"Reference caption measurement is unavailable: {analysis.Captions.Reason}."));
         }
+        if (profile.CaptionAppearance is { FontIsApproximate: true } appearance
+            && (appearance.OwnerApproval is not null || appearance.ConfidenceFraction >= StyleProfileProjection.MinimumConfidenceFraction))
+            fallbacks.Add(new EditingDecisionReason("style.caption_font_approximate", "The caption font is a bounded visual approximation."));
 
         TransitionKind transitionKind = profile.Transitions.DominantKind.Value;
         int transitionDuration = transitionKind == TransitionKind.Cut ? 0 : 6;

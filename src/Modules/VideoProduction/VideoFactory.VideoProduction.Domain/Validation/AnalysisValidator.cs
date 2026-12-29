@@ -80,9 +80,9 @@ public static class AnalysisValidator
         ArgumentNullException.ThrowIfNull(assets);
 
         List<ValidationIssue> issues = [];
-        if (analysis.SchemaVersion is not 1 and not 2)
+        if (analysis.SchemaVersion is not 1 and not 2 and not 4)
         {
-            Add(issues, "analysis.schema_version", "schemaVersion", "Analysis schema version 1 or 2 is supported.");
+            Add(issues, "analysis.schema_version", "schemaVersion", "Single-source analysis schema version 1, 2 or 4 is supported.");
         }
 
         if (analysis.RevisionId.IsEmpty) Add(issues, "analysis.revision_empty", "revisionId", "Revision ID is required.");
@@ -148,6 +148,19 @@ public static class AnalysisValidator
         List<ValidationIssue> issues)
     {
         if (master is null) return;
+
+        if (analysis.StaticIntervals is { } intervals)
+        {
+            long previousEnd = 0;
+            if (analysis.SchemaVersion != 4 || intervals.IsDefault)
+                Add(issues, "analysis.static_intervals_invalid", "staticIntervals", "Static measurements require V4 and an initialized collection.");
+            else foreach (MasterRange interval in intervals)
+            {
+                if (interval.StartMicroseconds < previousEnd || interval.EndMicroseconds > master.Metadata.DurationMicroseconds)
+                    Add(issues, "analysis.static_intervals_invalid", "staticIntervals", "Static measurements must be ordered, non-overlapping and inside the master.");
+                previousEnd = interval.EndMicroseconds;
+            }
+        }
 
         if (!analysis.Speech.IsDefault)
         {

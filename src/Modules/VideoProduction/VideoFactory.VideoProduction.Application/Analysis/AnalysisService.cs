@@ -76,9 +76,21 @@ public sealed class AnalysisService : IAnalysisService
             speech = transcription.Segments;
         }
 
-        IReadOnlyList<MasterRange> allowedRanges = activity.HasUsefulSpeech
-            ? speech.Select(static segment => segment.Interval).ToArray()
-            : scenes.Scenes;
+        if (scenes.StaticIntervals is { } measured)
+        {
+            long end = 0;
+            foreach (MasterRange interval in measured)
+            {
+                if (interval.StartMicroseconds < end || interval.EndMicroseconds > request.MasterDurationMicroseconds)
+                    return new AnalysisExecutionResult.Failed("analysis.static_intervals_invalid",
+                        "Static measurements must be ordered, non-overlapping and inside the master.");
+                end = interval.EndMicroseconds;
+            }
+        }
+
+        IReadOnlyList<MasterRange> allowedRanges = SourceContinuitySelection.Build(
+            Math.Min(request.MasterDurationMicroseconds, request.OriginalDurationMicroseconds), speech, scenes.Scenes,
+            scenes.StaticIntervals, activity.Pauses);
 
         if (allowedRanges.Count == 0)
         {
@@ -113,8 +125,8 @@ public sealed class AnalysisService : IAnalysisService
         AnalysisFeatureSet features = BuildFeatures(allowedSegments, visualFeatures.Features, linkedSpeech);
 
         AnalysisResult analysis = new(
-            2,
-            CreateRevisionId(request, activity, linkedSpeech, scenes.Scenes, allowedSegments, features),
+            4,
+            CreateRevisionId(request, activity, linkedSpeech, scenes.Scenes, allowedSegments, features, scenes.StaticIntervals),
             request.OriginalAssetId,
             request.MasterAssetId,
             linkedSpeech.ToImmutableArray(),
@@ -122,7 +134,8 @@ public sealed class AnalysisService : IAnalysisService
             scenes.Scenes.Select(static interval => new Scene(interval)).ToImmutableArray(),
             allowedSegments)
         {
-            Features = features
+            Features = features,
+            StaticIntervals = scenes.StaticIntervals?.ToImmutableArray()
         };
 
         IReadOnlyList<string> errors = Validate(analysis, request);
@@ -204,7 +217,7 @@ public sealed class AnalysisService : IAnalysisService
                 Features = features.ToSnapshot(),
                 Confidence = CalculateConfidence(features, speechIds.Length > 0, sceneIndexes.Length > 0),
                 Reasons = reasons.Distinct(StringComparer.Ordinal).ToImmutableArray(),
-                IsApproved = features.TechnicalValidity && !duplicate
+                IsApproved = features.TechnicalValidity
             });
         }
 
@@ -248,10 +261,13 @@ public sealed class AnalysisService : IAnalysisService
         IReadOnlyList<SpeechSegment> speech,
         IReadOnlyList<MasterRange> scenes,
         IReadOnlyList<AllowedSegment> allowedSegments,
-        AnalysisFeatureSet features)
+        AnalysisFeatureSet features,
+        IReadOnlyList<MasterRange>? staticIntervals)
     {
         string input = string.Join(
             "|",
+            "analysis-v4-source-continuity",
+            staticIntervals is null ? "static-unavailable" : string.Join(',', staticIntervals),
             request.OriginalAssetId,
             request.MasterAssetId,
             request.OriginalDurationMicroseconds,

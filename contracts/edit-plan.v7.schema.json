@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-video-factory.local/contracts/edit-plan.v7.schema.json",
+  "title": "EditPlanV7",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "jobId", "variantId", "revisionId", "analysisRevisionId", "output", "sources", "video", "effects", "captions", "audio", "skills", "styleProfile", "presentation", "styleExecution", "captionAppearance"],
+  "properties": {
+    "schemaVersion": {"const": 7},
+    "jobId": {"$ref": "edit-plan.v6.schema.json#/properties/jobId"},
+    "variantId": {"$ref": "edit-plan.v6.schema.json#/properties/variantId"},
+    "revisionId": {"$ref": "edit-plan.v6.schema.json#/properties/revisionId"},
+    "analysisRevisionId": {"$ref": "edit-plan.v6.schema.json#/properties/analysisRevisionId"},
+    "output": {"$ref": "edit-plan.v6.schema.json#/properties/output"},
+    "sources": {"$ref": "edit-plan.v6.schema.json#/properties/sources"},
+    "video": {"$ref": "edit-plan.v6.schema.json#/properties/video"},
+    "effects": {"$ref": "edit-plan.v6.schema.json#/properties/effects"},
+    "captions": {"$ref": "edit-plan.v6.schema.json#/properties/captions"},
+    "audio": {"$ref": "edit-plan.v6.schema.json#/properties/audio"},
+    "skills": {"$ref": "edit-plan.v6.schema.json#/properties/skills"},
+    "profile": {"$ref": "edit-plan.v6.schema.json#/properties/profile"},
+    "style": {"$ref": "edit-plan.v6.schema.json#/properties/style"},
+    "styleProfile": {"$ref": "edit-plan.v6.schema.json#/properties/styleProfile"},
+    "presentation": {"$ref": "edit-plan.v6.schema.json#/properties/presentation"},
+    "styleExecution": {"$ref": "edit-plan.v6.schema.json#/properties/styleExecution"},
+    "captionAppearance": {"$ref": "style-profile.v4.schema.json#/$defs/captionAppearance"}
+  }
+}

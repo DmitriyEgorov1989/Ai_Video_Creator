@@ -74,11 +74,13 @@ public abstract record StyleVisionAnalyzerResult
 /// <param name="Palette">Характер палитры.</param>
 /// <param name="Transition">Преобладающий переход.</param>
 /// <param name="VisualHook">Архетип первого кадра.</param>
+/// <param name="CaptionAppearance">Оформление после confidence-проверки либо <see langword="null"/>.</param>
 public sealed record StyleVisionAnalysis(
     StyleCategory<CaptionLayout> Captions,
     StyleCategory<PaletteStyle> Palette,
     StyleCategory<TransitionKind> Transition,
-    StyleCategory<VisualHookKind> VisualHook);
+    StyleCategory<VisualHookKind> VisualHook,
+    CaptionAppearance? CaptionAppearance = null);
 
 /// <summary>Состояние достоверности vision cost ledger.</summary>
 public enum StyleVisionCostLedgerState
@@ -340,7 +342,9 @@ public sealed class StyleVisionAnalyzer
                 MapCategory<CaptionLayout>(source.Captions, request.ConfidenceThresholdFraction),
                 MapCategory<PaletteStyle>(source.Palette, request.ConfidenceThresholdFraction),
                 MapCategory<TransitionKind>(source.Transition, request.ConfidenceThresholdFraction),
-                MapCategory<VisualHookKind>(source.VisualHook, request.ConfidenceThresholdFraction));
+                MapCategory<VisualHookKind>(source.VisualHook, request.ConfidenceThresholdFraction),
+                source.CaptionAppearance is { } appearance && appearance.ConfidenceFraction >= request.ConfidenceThresholdFraction
+                    ? appearance : null);
             await attemptStore.SaveAsync(
                 Complete(attempt, succeeded.Usage, null, null, "succeeded") with { Analysis = analysis },
                 CancellationToken.None);

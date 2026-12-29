@@ -104,6 +104,46 @@ public sealed class SqliteJobStateStore : IJobStateStore
             : new JobStateTransitionResult.Conflict(current);
     }
 
+    /// <inheritdoc />
+    public async Task<JobStateTransitionResult> TryResumeRenderingAsync(JobId jobId, VariantId variantId,
+        RevisionId revisionId, Guid failedAttemptId, JobProgress nextProgress, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(nextProgress);
+        if (nextProgress.Status != JobStatus.Running || nextProgress.Stage is not (ProductionStage.Rendering or ProductionStage.Critique))
+            throw new ArgumentException("Render recovery requires Running/Rendering or Running/Critique.", nameof(nextProgress));
+        await using SqliteConnection connection = new(connectionString);
+        await connection.OpenAsync(cancellationToken);
+        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        await using SqliteCommand update = connection.CreateCommand();
+        update.Transaction = transaction;
+        update.CommandText = """
+            UPDATE jobs
+            SET status = $running, updated_at = $now, lease_owner = NULL, heartbeat_at = NULL
+            WHERE job_id = $job AND status = $failed AND stage = $stage
+              AND active_variant_id = $variant AND current_approved_edit_plan_revision_id = $revision
+              AND cleanup_started_at IS NULL
+              AND $attempt = (SELECT attempt_id FROM stage_attempts
+                              WHERE job_id = $job AND stage = $stage
+                              ORDER BY attempt_number DESC LIMIT 1)
+              AND EXISTS (SELECT 1 FROM stage_attempts WHERE attempt_id = $attempt
+                          AND job_id = $job AND variant_id = $variant AND stage = $stage
+                          AND status = 'Permanent' AND completed_at IS NOT NULL);
+            """;
+        update.Parameters.AddWithValue("$running", (int)JobStatus.Running);
+        update.Parameters.AddWithValue("$failed", (int)JobStatus.Failed);
+        update.Parameters.AddWithValue("$stage", (int)nextProgress.Stage);
+        update.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        update.Parameters.AddWithValue("$job", jobId.ToString());
+        update.Parameters.AddWithValue("$variant", variantId.ToString());
+        update.Parameters.AddWithValue("$revision", revisionId.ToString());
+        update.Parameters.AddWithValue("$attempt", failedAttemptId.ToString("N"));
+        int affected = await update.ExecuteNonQueryAsync(cancellationToken);
+        JobCreationRecord? current = await ReadByJobIdAsync(connection, transaction, jobId, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return current is null ? new JobStateTransitionResult.NotFound()
+            : affected == 1 ? new JobStateTransitionResult.Applied(current) : new JobStateTransitionResult.Conflict(current);
+    }
+
     private static async Task<JobCreationRecord?> ReadByJobIdAsync(
         SqliteConnection connection,
         SqliteTransaction? transaction,

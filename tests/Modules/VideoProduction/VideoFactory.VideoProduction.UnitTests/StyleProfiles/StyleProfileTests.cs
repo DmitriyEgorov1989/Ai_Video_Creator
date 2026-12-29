@@ -9,6 +9,68 @@ namespace VideoFactory.VideoProduction.UnitTests.StyleProfiles;
 public sealed class StyleProfileTests
 {
     [Fact]
+    public void V4PreservesItalicSerifAndTwoNormalizedPlacementBands()
+    {
+        CaptionAppearance appearance = new(CreateCaptions(), CaptionFontPreset.PTSerif, CaptionHighlightKind.None,
+            "#FFFF00", 0m, 0.9m, true, italic: true,
+            placements: [new(0m, 0.2m, 0.1m, 0.1m, 0.8m, 0.2m), new(0.2m, 1m, 0.1m, 0.7m, 0.8m, 0.2m)]);
+        StyleProfile profile = new(StyleProfileFixture.CreateV3(), StyleProfileRevisionId.New(), appearance);
+        string json = JsonSerializer.Serialize(profile, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        var restored = Assert.IsType<StyleProfileContractResult.Accepted>(StyleProfileContractDispatcher.Deserialize(json)).Profile;
+
+        Assert.True(restored.CaptionAppearance!.Italic);
+        Assert.Equal(CaptionFontPreset.PTSerif, restored.CaptionAppearance!.FontPreset);
+        Assert.Equal(0.1m, restored.CaptionAppearance.Placements[0].TopFraction);
+        Assert.Equal(0.7m, restored.CaptionAppearance.Placements[1].TopFraction);
+        Assert.Equal(profile.Fingerprint, restored.Fingerprint);
+    }
+
+    [Fact]
+    public void CaptionPlacementIntervalsRejectGapsAndOverlaps()
+    {
+        foreach (decimal start in new[] {0.1m, 0.3m})
+            Assert.Throws<ArgumentException>(() => new CaptionAppearance(CreateCaptions(), CaptionFontPreset.PTSerif,
+                CaptionHighlightKind.None, "#FFFF00", 0m, 0.9m, true, italic: true,
+                placements: [new(0m, 0.2m, 0.1m, 0.1m, 0.8m, 0.2m), new(start, 1m, 0.1m, 0.7m, 0.8m, 0.2m)]));
+    }
+
+    [Fact]
+    public void V4CaptionAppearanceRoundTripsAndParticipatesInFingerprint()
+    {
+        StyleProfile source = StyleProfileFixture.CreateV3();
+        CaptionAppearance appearance = new(CreateCaptions(), CaptionFontPreset.Montserrat,
+            CaptionHighlightKind.ActiveWord, "#FFFF00", 0.001m, 0.9m, true);
+        StyleProfile profile = new(source, StyleProfileRevisionId.New(), appearance);
+        string json = JsonSerializer.Serialize(profile, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+
+        var restored = Assert.IsType<StyleProfileContractResult.Accepted>(StyleProfileContractDispatcher.Deserialize(json)).Profile;
+
+        Assert.Equal(4, restored.SchemaVersion);
+        Assert.Equal(appearance, restored.CaptionAppearance);
+        Assert.Equal(profile.Fingerprint, restored.Fingerprint);
+        Assert.Equal(3, source.SchemaVersion);
+        Assert.NotEqual(source.Fingerprint, profile.Fingerprint);
+        Assert.NotEqual(profile.Fingerprint, new StyleProfile(source, profile.RevisionId,
+            new CaptionAppearance(CreateCaptions(), CaptionFontPreset.Inter, CaptionHighlightKind.ActiveWord,
+                "#FFFF00", 0.001m, 0.9m, true)).Fingerprint);
+    }
+
+    [Theory]
+    [InlineData("fontPreset", "remote-font")]
+    [InlineData("highlightRgb", "url(secret)")]
+    [InlineData("css", "color:red")]
+    public void V4RejectsUnsupportedCaptionAppearanceFields(string field, string value)
+    {
+        StyleProfile profile = new(StyleProfileFixture.CreateV3(), StyleProfileRevisionId.New(),
+            new CaptionAppearance(CreateCaptions(), CaptionFontPreset.Inter, CaptionHighlightKind.None, "#FFFF00", 0m, 1m, true));
+        JsonObject document = JsonNode.Parse(JsonSerializer.Serialize(profile, new JsonSerializerOptions(JsonSerializerDefaults.Web)))!.AsObject();
+        document["captionAppearance"]![field] = value;
+
+        Assert.IsType<StyleProfileContractResult.Invalid>(StyleProfileContractDispatcher.Deserialize(document.ToJsonString()));
+    }
+
+    [Fact]
     public void V2RecipeHashIsStableAndChangesWithShotStructure()
     {
         EditingRecipe first = StyleProfileFixture.CreateRecipe([0m, 0.5m, 1m]);
@@ -53,13 +115,13 @@ public sealed class StyleProfileTests
         invalidV1Document["editingRecipe"] = null;
 
         StyleProfileContractResult accepted = StyleProfileContractDispatcher.Deserialize(validJson);
-        StyleProfileContractResult unsupported = StyleProfileContractDispatcher.Deserialize("""{"schemaVersion":4}""");
+        StyleProfileContractResult unsupported = StyleProfileContractDispatcher.Deserialize("""{"schemaVersion":99}""");
         StyleProfileContractResult invalid = StyleProfileContractDispatcher.Deserialize(invalidHash.ToJsonString());
         StyleProfileContractResult invalidV1 = StyleProfileContractDispatcher.Deserialize(
             invalidV1Document.ToJsonString());
 
         Assert.Equal(2, Assert.IsType<StyleProfileContractResult.Accepted>(accepted).Profile.SchemaVersion);
-        Assert.Equal(4, Assert.IsType<StyleProfileContractResult.UnsupportedVersion>(unsupported).Version);
+        Assert.Equal(99, Assert.IsType<StyleProfileContractResult.UnsupportedVersion>(unsupported).Version);
         Assert.Equal(
             "style_profile.recipe_hash_mismatch",
             Assert.IsType<StyleProfileContractResult.Invalid>(invalid).Code);

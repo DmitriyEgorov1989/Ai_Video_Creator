@@ -9,6 +9,76 @@ namespace VideoFactory.VideoProduction.UnitTests.Analysis;
 public sealed class AnalysisServiceTests
 {
     [Fact]
+    public async Task OutOfBoundsStaticMeasurementIsNotPublishedAsValidAnalysis()
+    {
+        AnalysisService service = new(new FakeAudioActivityDetector(new(false, [], [new(0, 12_000_000)])),
+            new FakeTranscriber([]), new FakeSceneDetector([new(0, 12_000_000)], [new(0, 20_000_000)]));
+        Assert.IsType<AnalysisExecutionResult.Failed>(await service.AnalyzeAsync(
+            new AnalysisRequest(ArtifactId.New(), ArtifactId.New(), "master.mp4", 12_000_000, 12_000_000), CancellationToken.None));
+    }
+
+    [Theory]
+    [InlineData(true, true, 12_000_000)]
+    [InlineData(false, false, 12_000_000)]
+    public async Task SpeechAndUnmeasuredStillnessArePreserved(bool measured, bool speech, long expectedDuration)
+    {
+        AnalysisService service = new(
+            new FakeAudioActivityDetector(new AudioActivityResult(speech, [], [new(0, 12_000_000)])),
+            new FakeTranscriber(speech ? [new SpeechSegment("continuous speech", new(0, 12_000_000), [new("speech", new(0, 12_000_000))])] : []),
+            new FakeSceneDetector([new(0, 12_000_000)], measured ? [new(0, 12_000_000)] : null));
+        var result = Assert.IsType<AnalysisExecutionResult.Succeeded>(await service.AnalyzeAsync(
+            new AnalysisRequest(ArtifactId.New(), ArtifactId.New(), "master.mp4", 12_000_000, 12_000_000), CancellationToken.None));
+        Assert.Equal(expectedDuration, Assert.Single(result.Analysis.AllowedSegments).Mapping.Master.DurationMicroseconds);
+    }
+
+    [Fact]
+    public async Task InteriorStaticPauseIsShortenedAndSpeechMarginsRemain()
+    {
+        AnalysisService service = new(
+            new FakeAudioActivityDetector(new AudioActivityResult(true, [], [new(2_000_000, 18_000_000)])),
+            new FakeTranscriber([
+                new SpeechSegment("first", new(0, 2_000_000), [new("first", new(0, 2_000_000))]),
+                new SpeechSegment("last", new(18_000_000, 20_000_000), [new("last", new(18_000_000, 20_000_000))])]),
+            new FakeSceneDetector([new(0, 20_000_000)], [new(0, 20_000_000)]));
+        var result = Assert.IsType<AnalysisExecutionResult.Succeeded>(await service.AnalyzeAsync(
+            new AnalysisRequest(ArtifactId.New(), ArtifactId.New(), "master.mp4", 20_000_000, 20_000_000), CancellationToken.None));
+        Assert.Equal(new MasterRange[] { new(0, 2_000_000), new(2_000_000, 6_200_000), new(17_800_000, 18_000_000), new(18_000_000, 20_000_000) },
+            result.Analysis.AllowedSegments.Select(segment => segment.Mapping.Master).ToArray());
+    }
+
+    [Fact]
+    public async Task MeasuredSilentStaticShotKeepsFourSecondsWithoutSpeedingUp()
+    {
+        AnalysisService service = new(
+            new FakeAudioActivityDetector(new AudioActivityResult(false, [], [new(0, 12_000_000)])),
+            new FakeTranscriber([]), new FakeSceneDetector([new(0, 12_000_000)], [new(0, 12_000_000)]));
+        var result = Assert.IsType<AnalysisExecutionResult.Succeeded>(await service.AnalyzeAsync(
+            new AnalysisRequest(ArtifactId.New(), ArtifactId.New(), "static.mp4", 12_000_000, 12_000_000), CancellationToken.None));
+        var segment = Assert.Single(result.Analysis.AllowedSegments);
+        Assert.Equal(new MasterRange(0, 4_000_000), segment.Mapping.Master);
+        Assert.Equal(new OriginalRange(0, 4_000_000), segment.Mapping.Original);
+    }
+
+    [Fact]
+    public async Task SilentDemonstrationBetweenSpeechRemainsAvailableInSourceOrder()
+    {
+        AnalysisService service = new(
+            new FakeAudioActivityDetector(new AudioActivityResult(true,
+                [new(0, 2_000_000), new(10_000_000, 12_000_000)], [new(2_000_000, 10_000_000)])),
+            new FakeTranscriber([
+                new SpeechSegment("first", new(0, 2_000_000), [new("first", new(0, 2_000_000))]),
+                new SpeechSegment("last", new(10_000_000, 12_000_000), [new("last", new(10_000_000, 12_000_000))])]),
+            new FakeSceneDetector([new(0, 12_000_000)]));
+
+        var result = Assert.IsType<AnalysisExecutionResult.Succeeded>(await service.AnalyzeAsync(
+            new AnalysisRequest(ArtifactId.New(), ArtifactId.New(), "master.mp4", 12_000_000, 12_000_000), CancellationToken.None));
+
+        Assert.Equal(new MasterRange[] { new(0, 2_000_000), new(2_000_000, 10_000_000), new(10_000_000, 12_000_000) },
+            result.Analysis.AllowedSegments.Select(segment => segment.Mapping.Master).ToArray());
+        Assert.All(result.Analysis.AllowedSegments, segment => Assert.True(segment.IsApproved));
+    }
+
+    [Fact]
     public async Task ContainerPaddingIsExcludedFromAllowedSourceRange()
     {
         AnalysisService service = new(
@@ -37,7 +107,7 @@ public sealed class AnalysisServiceTests
             new AnalysisRequest(ArtifactId.New(), ArtifactId.New(), "master.mp4", 25_000_000, 25_002_000),
             CancellationToken.None);
 
-        AllowedSegment segment = Assert.Single(Assert.IsType<AnalysisExecutionResult.Succeeded>(result).Analysis.AllowedSegments);
+        AllowedSegment segment = Assert.Single(Assert.IsType<AnalysisExecutionResult.Succeeded>(result).Analysis.AllowedSegments.Where(item => !item.SpeechSegmentIds.IsEmpty));
         Assert.Equal(new OriginalRange(2_000_000, 5_000_000), segment.Mapping.Original);
         Assert.Equal(new MasterRange(2_000_000, 5_000_000), segment.Mapping.Master);
     }
@@ -73,7 +143,7 @@ public sealed class AnalysisServiceTests
             Assert.IsType<AnalysisExecutionResult.Succeeded>(result);
 
         Assert.NotEmpty(succeeded.Analysis.Speech);
-        AllowedSegment segment = Assert.Single(succeeded.Analysis.AllowedSegments);
+        AllowedSegment segment = Assert.Single(succeeded.Analysis.AllowedSegments.Where(item => !item.SpeechSegmentIds.IsEmpty));
         Assert.Equal(originalId, segment.Mapping.OriginalAssetId);
         Assert.Equal(masterId, segment.Mapping.MasterAssetId);
         Assert.Equal(1_000_000, segment.Mapping.Master.StartMicroseconds);
@@ -81,7 +151,7 @@ public sealed class AnalysisServiceTests
     }
 
     [Fact]
-    public async Task AnalysisV2LinksSegmentEvidenceAndQualityFeatures()
+    public async Task AnalysisV4LinksSegmentEvidenceAndQualityFeatures()
     {
         AnalysisService service = new(
             new FakeAudioActivityDetector(new AudioActivityResult(
@@ -105,10 +175,10 @@ public sealed class AnalysisServiceTests
             CancellationToken.None);
 
         AnalysisResult analysis = Assert.IsType<AnalysisExecutionResult.Succeeded>(result).Analysis;
-        AllowedSegment segment = Assert.Single(analysis.AllowedSegments);
+        AllowedSegment segment = Assert.Single(analysis.AllowedSegments.Where(item => !item.SpeechSegmentIds.IsEmpty));
         SpeechSegment speech = Assert.Single(analysis.Speech);
 
-        Assert.Equal(2, analysis.SchemaVersion);
+        Assert.Equal(4, analysis.SchemaVersion);
         Assert.Equal(segment.Id, speech.SegmentId);
         Assert.Equal(segment.Id, segment.SpeechSegmentIds.Single());
         Assert.Equal(0.8m, segment.Features.Motion);
@@ -147,7 +217,7 @@ public sealed class AnalysisServiceTests
     }
 
     [Fact]
-    public async Task RepeatedSpeechIsRejectedByDeterministicFallback()
+    public async Task RepeatedSpeechRemainsInSourceOrderInsteadOfBeingDeletedAsInactivity()
     {
         AnalysisService service = new(
             new FakeAudioActivityDetector(new AudioActivityResult(true, [], [])),
@@ -163,7 +233,7 @@ public sealed class AnalysisServiceTests
         AllowedSegment[] segments = analysis.AllowedSegments.ToArray();
         Assert.Equal(2, segments.Length);
         Assert.True(segments[0].IsApproved);
-        Assert.False(segments[1].IsApproved);
+        Assert.True(segments[1].IsApproved);
         Assert.Contains("duplicate-of:", segments[1].Reasons.Single(reason => reason.StartsWith("duplicate-of:", StringComparison.Ordinal)));
     }
 
@@ -227,13 +297,13 @@ public sealed class AnalysisServiceTests
         }
     }
 
-    private sealed class FakeSceneDetector(IReadOnlyList<MasterRange> scenes)
+    private sealed class FakeSceneDetector(IReadOnlyList<MasterRange> scenes, IReadOnlyList<MasterRange>? staticIntervals = null)
         : ISceneBoundaryDetector
     {
         public Task<SceneDetectionResult> DetectAsync(
             SceneDetectionRequest request,
             CancellationToken cancellationToken) =>
-            Task.FromResult(SceneDetectionResult.Succeeded(scenes));
+            Task.FromResult(SceneDetectionResult.Succeeded(scenes) with { StaticIntervals = staticIntervals });
     }
 
     private sealed class FakeFeatureExtractor(SegmentQualityFeatures features) : IAnalysisFeatureExtractor

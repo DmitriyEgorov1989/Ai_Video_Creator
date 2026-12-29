@@ -55,11 +55,13 @@ public sealed record StyleReferenceAnalysis(
 /// <param name="ReferenceSha256">SHA-256 эталона в lowercase hex; <see langword="null" /> недопустим.</param>
 /// <param name="FrameOutputRoot">Доверенный корень публикации кадров или <see langword="null" />, если кадры не запрошены.</param>
 /// <param name="FrameRelativeDirectory">Безопасный относительный каталог внутри <paramref name="FrameOutputRoot" /> или <see langword="null" />, если кадры не запрошены.</param>
+/// <param name="VisualFramesOnly">Для обновления оформления извлекаются только визуальные данные; речь и аудио не анализируются повторно.</param>
 public sealed record StyleReferenceAnalysisRequest(
     string FilePath,
     string ReferenceSha256,
     string? FrameOutputRoot = null,
-    string? FrameRelativeDirectory = null);
+    string? FrameRelativeDirectory = null,
+    bool VisualFramesOnly = false);
 
 /// <summary>Задаёт вход локального CV-анализа эталона.</summary>
 /// <param name="FilePath">Путь к существующему локальному видео; <see langword="null" /> недопустим.</param>

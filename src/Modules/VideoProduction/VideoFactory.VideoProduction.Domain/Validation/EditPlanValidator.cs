@@ -27,7 +27,7 @@ public static class EditPlanValidator
         ValidateTemplate(plan, templates, issues);
 
         Dictionary<SegmentId, AllowedSegment> segments = BuildSegmentCatalog(analysis);
-        ValidateVideo(plan, segments, issues);
+        ValidateVideo(plan, segments, issues, analysis.SchemaVersion == 4);
         ValidateAudio(plan, segments, assets, issues);
         ValidateCaptions(plan, issues);
         ValidateOverlays(plan, assets, issues);
@@ -154,7 +154,8 @@ public static class EditPlanValidator
     private static void ValidateVideo(
         EditPlan plan,
         IReadOnlyDictionary<SegmentId, AllowedSegment> segments,
-        List<ValidationIssue> issues)
+        List<ValidationIssue> issues,
+        bool chronological = false)
     {
         if (plan.Video is null || plan.Video.Clips.IsDefault)
         {
@@ -169,6 +170,8 @@ public static class EditPlanValidator
         }
 
         int expectedStart = 0;
+        long cumulativeSourceMicroseconds = 0;
+        int cumulativeExpectedFrames = 0;
         for (int index = 0; index < plan.Video.Clips.Length; index++)
         {
             VideoClip clip = plan.Video.Clips[index];
@@ -196,6 +199,14 @@ public static class EditPlanValidator
                 int expectedFrames = TimelineMath.ToNearestFrameCount(
                     clip.Mapping.Master.DurationMicroseconds,
                     plan.Output.FrameRate);
+                if (chronological)
+                {
+                    cumulativeSourceMicroseconds += clip.Mapping.Master.DurationMicroseconds;
+                    int end = checked((int)(cumulativeSourceMicroseconds * (decimal)plan.Output.FrameRate.Numerator
+                        / (1_000_000m * plan.Output.FrameRate.Denominator)));
+                    expectedFrames = Math.Max(1, end - cumulativeExpectedFrames);
+                    cumulativeExpectedFrames += expectedFrames;
+                }
                 if (clip.Output.DurationFrames != expectedFrames)
                     Add(issues, "video.duration_mismatch", $"{path}.output", "Output duration does not match the master interval at the configured frame rate.");
             }
@@ -203,6 +214,9 @@ public static class EditPlanValidator
 
         if (plan.Output is not null && expectedStart != plan.Output.DurationFrames)
             Add(issues, "video.duration_mismatch", "video.clips", "Video track must end at output duration.");
+        if (chronological && !plan.Video.Clips.Select(clip => clip.SegmentId).SequenceEqual(
+                segments.Values.Where(segment => segment.IsApproved).OrderBy(segment => segment.Mapping.Original.StartMicroseconds).Select(segment => segment.Id)))
+            Add(issues, "video.source_order_mismatch", "video.clips", "Every retained segment must appear exactly once in source order.");
     }
 
     private static void ValidateAudio(

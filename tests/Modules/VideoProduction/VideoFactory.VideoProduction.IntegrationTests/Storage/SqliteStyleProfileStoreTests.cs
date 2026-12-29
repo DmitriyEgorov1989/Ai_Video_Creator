@@ -10,6 +10,167 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Storage;
 public sealed class SqliteStyleProfileStoreTests
 {
     [Fact]
+    public async Task ApprovalUseCaseChecksPreviewAndPublishesOnlyCaptionChangesWithoutAi()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        ArtifactId reference = await RegisterArtifactAsync(database, "style-reference", "usecase-reference.mp4");
+        ArtifactId originalArtifact = await RegisterArtifactAsync(database, "style-analysis", "usecase-base.json");
+        ArtifactId approvedArtifact = await RegisterArtifactAsync(database, "style-analysis", "usecase-next.json");
+        const long owner = 123456;
+        IStyleProfileStore store = new SqliteStyleProfileStore(database.ConnectionString);
+        StyleProfile basis = CreateV3Profile();
+        Guid initial = Guid.NewGuid();
+        await store.StartIntakeAsync(initial, owner, owner, CancellationToken.None);
+        await store.SetIntakeNameAsync(initial, owner, "Use case template", CancellationToken.None);
+        await store.AttachReferenceAsync(initial, owner, reference, CancellationToken.None);
+        await store.PublishAsync(initial, owner, basis, originalArtifact, CancellationToken.None);
+        CaptionAppearance appearance = new(CreateRecipe().Captions, CaptionFontPreset.PTSerif,
+            CaptionHighlightKind.None, "#111111", 0m, 0m, true, italic: true,
+            ownerApproval: new CaptionOwnerApproval(new string('a', 64), DateTimeOffset.Parse("2026-12-24T12:00:00Z")));
+        ApprovalPublisher publisher = new(approvedArtifact);
+        ApproveCaptionAppearanceUseCase useCase = new(store, publisher);
+        Guid operation = Guid.NewGuid();
+        Assert.IsType<PublishStyleProfileRevisionResult.Rejected>(await useCase.ExecuteAsync(
+            operation, owner, basis.RevisionId, appearance, new string('b', 64), CancellationToken.None));
+        Assert.Equal(0, publisher.CallCount);
+        var result = Assert.IsType<PublishStyleProfileRevisionResult.Created>(await useCase.ExecuteAsync(
+            operation, owner, basis.RevisionId, appearance, new string('a', 64), CancellationToken.None));
+        Assert.Equal(appearance, result.Revision.Profile.CaptionAppearance);
+        Assert.Equal(basis.Pacing, result.Revision.Profile.Pacing);
+        Assert.Equal(basis.Provenance.ToArray(), result.Revision.Profile.Provenance.ToArray());
+        Assert.Equal(0m, result.Revision.Profile.CaptionAppearance!.ConfidenceFraction);
+        Assert.IsType<PublishStyleProfileRevisionResult.Existing>(await useCase.ExecuteAsync(
+            operation, owner, basis.RevisionId, appearance, new string('a', 64), CancellationToken.None));
+        Assert.Empty(await store.ListRecoverableIntakesAsync(CancellationToken.None));
+    }
+
+    private sealed class ApprovalPublisher(ArtifactId artifactId) : IStyleProfileArtifactPublisher
+    {
+        public int CallCount { get; private set; }
+        public Task<StyleProfileArtifactPublicationResult> PublishAsync(Guid sessionId, long telegramUserId,
+            StyleProfile profile, ArtifactId referenceArtifactId, CancellationToken cancellationToken)
+        {
+            CallCount++;
+            return Task.FromResult<StyleProfileArtifactPublicationResult>(new StyleProfileArtifactPublicationResult.Published(artifactId));
+        }
+    }
+
+    [Fact]
+    public async Task OwnerApprovalPublishesAtomicallyAndRepeatPreservesSelectionAndBaseRevision()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        ArtifactId reference = await RegisterArtifactAsync(database, "style-reference", "approved-reference.mp4");
+        ArtifactId originalArtifact = await RegisterArtifactAsync(database, "style-analysis", "approved-base.json");
+        ArtifactId approvedArtifact = await RegisterArtifactAsync(database, "style-analysis", "approved-next.json");
+        const long owner = 123456;
+        IStyleProfileStore store = new SqliteStyleProfileStore(database.ConnectionString);
+        StyleProfile basis = CreateV3Profile();
+        Guid initial = Guid.NewGuid();
+        await store.StartIntakeAsync(initial, owner, owner, CancellationToken.None);
+        await store.SetIntakeNameAsync(initial, owner, "Approved template", CancellationToken.None);
+        await store.AttachReferenceAsync(initial, owner, reference, CancellationToken.None);
+        await store.PublishAsync(initial, owner, basis, originalArtifact, CancellationToken.None);
+        CaptionAppearance appearance = new(CreateRecipe().Captions, CaptionFontPreset.PTSerif,
+            CaptionHighlightKind.None, "#111111", 0m, 0m, true, italic: true,
+            ownerApproval: new CaptionOwnerApproval(new string('a', 64), DateTimeOffset.Parse("2026-12-24T12:00:00Z")));
+        StyleProfile approved = new(basis, StyleProfileRevisionId.New(), appearance);
+        Guid operation = Guid.NewGuid();
+
+        Assert.IsType<PublishStyleProfileRevisionResult.Rejected>(await store.PublishOwnerApprovedAsync(
+            operation, owner, basis.RevisionId, approved, ArtifactId.New(), CancellationToken.None));
+        Assert.Empty(await store.ListRecoverableIntakesAsync(CancellationToken.None));
+        Assert.IsType<PublishStyleProfileRevisionResult.Created>(await store.PublishOwnerApprovedAsync(
+            operation, owner, basis.RevisionId, approved, approvedArtifact, CancellationToken.None));
+        store = new SqliteStyleProfileStore(database.ConnectionString);
+        Assert.Equal(approved.RevisionId, (await store.GetActiveAsync(owner, CancellationToken.None))!.RevisionId);
+        Assert.Equal(appearance, (await store.GetRevisionAsync(owner, approved.RevisionId, CancellationToken.None))!.Profile.CaptionAppearance);
+        Assert.Equal(basis.Fingerprint, (await store.GetRevisionAsync(owner, basis.RevisionId, CancellationToken.None))!.Profile.Fingerprint);
+        Assert.Empty(await store.ListRecoverableIntakesAsync(CancellationToken.None));
+        await store.SetActiveAsync(owner, basis.RevisionId, CancellationToken.None);
+        Assert.IsType<PublishStyleProfileRevisionResult.Existing>(await store.PublishOwnerApprovedAsync(
+            operation, owner, basis.RevisionId, approved, approvedArtifact, CancellationToken.None));
+        Assert.Equal(basis.RevisionId, (await store.GetActiveAsync(owner, CancellationToken.None))!.RevisionId);
+        Assert.IsType<PublishStyleProfileRevisionResult.Rejected>(await store.PublishOwnerApprovedAsync(
+            Guid.NewGuid(), owner + 1, basis.RevisionId, approved, approvedArtifact, CancellationToken.None));
+    }
+
+    [Fact]
+    public async Task RevisionIntakePublishesV4WithoutOverwritingOldProfileOrRepeatingSession()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        ArtifactId reference = await RegisterArtifactAsync(database, "style-reference", "revision-reference.mp4");
+        ArtifactId firstArtifact = await RegisterArtifactAsync(database, "style-analysis", "revision-v3.json");
+        ArtifactId nextArtifact = await RegisterArtifactAsync(database, "style-analysis", "revision-v4.json");
+        StyleProfile old = CreateV3Profile();
+        const long owner = 123456;
+        IStyleProfileStore store = new SqliteStyleProfileStore(database.ConnectionString);
+        Guid firstSession = Guid.NewGuid();
+        await store.StartIntakeAsync(firstSession, owner, owner, CancellationToken.None);
+        await store.SetIntakeNameAsync(firstSession, owner, "Existing template", CancellationToken.None);
+        await store.AttachReferenceAsync(firstSession, owner, reference, CancellationToken.None);
+        await store.PublishAsync(firstSession, owner, old, firstArtifact, CancellationToken.None);
+        Guid revisionSession = Guid.NewGuid();
+
+        var started = Assert.IsType<StartStyleProfileIntakeResult.Started>(await store.StartRevisionIntakeAsync(
+            revisionSession, owner, owner, old.RevisionId, CancellationToken.None));
+
+        Assert.Equal(StyleProfileIntakeStatus.Analyzing, started.Session.Status);
+        Assert.Equal(old.RevisionId, started.Session.BaseRevisionId);
+        Assert.Equal(reference, started.Session.ReferenceArtifactId);
+        Assert.IsType<StartStyleProfileIntakeResult.Existing>(await store.StartRevisionIntakeAsync(
+            revisionSession, owner, owner, old.RevisionId, CancellationToken.None));
+        StyleProfile next = new(old, StyleProfileRevisionId.New(), new CaptionAppearance(CreateRecipe().Captions,
+            CaptionFontPreset.Montserrat, CaptionHighlightKind.None, "#FFFF00", 0m, 0.9m, true));
+        Assert.IsType<PublishStyleProfileRevisionResult.Created>(await store.PublishAsync(revisionSession, owner, next, nextArtifact, CancellationToken.None));
+        Assert.Single(await store.ListProfilesAsync(owner, CancellationToken.None));
+        Assert.Equal(old.Fingerprint, (await store.GetRevisionAsync(owner, old.RevisionId, CancellationToken.None))!.Profile.Fingerprint);
+        Assert.Equal(next.Fingerprint, (await store.GetRevisionAsync(owner, next.RevisionId, CancellationToken.None))!.Profile.Fingerprint);
+        Assert.Equal(next.RevisionId, (await store.GetActiveAsync(owner, CancellationToken.None))!.RevisionId);
+        Assert.IsType<StartStyleProfileIntakeResult.Rejected>(await store.StartRevisionIntakeAsync(Guid.NewGuid(), owner + 1, owner + 1, old.RevisionId, CancellationToken.None));
+    }
+
+    private static StyleProfile CreateV3Profile()
+    {
+        StyleProfile legacy = CreateProfile();
+        return new StyleProfile(legacy.Id, legacy.RevisionId, legacy.Pacing, legacy.Speech, legacy.Visual,
+            new CaptionStyleProfile(new(CaptionLayout.Unknown, 0m)), new TransitionStyleProfile(new(TransitionKind.Cut, 1m)),
+            legacy.Audio, legacy.Provenance, new ReferenceStyleAnalysis(new ReferenceMediaMetadata(3_000, 360, 640, new(30, 1)),
+                [new ReferenceStyleShot(0m, 1m, ReferenceMotionCategory.Static)], StyleMetric.Unknown(),
+                new ReferenceCaptionAvailability(ReferenceCaptionAvailabilityStatus.Unavailable, ReferenceCaptionUnavailableReason.WindowsOcrUnavailable)));
+    }
+
+    [Fact]
+    public async Task V4AppearanceSurvivesRepeatedMigrationAndStoreRestart()
+    {
+        await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
+        ArtifactId reference = await RegisterArtifactAsync(database, "style-reference", "v4-reference.mp4");
+        ArtifactId analysis = await RegisterArtifactAsync(database, "style-analysis", "v4-analysis.json");
+        StyleProfile legacy = CreateProfile();
+        ReferenceStyleAnalysis measurements = new(new ReferenceMediaMetadata(3_000, 360, 640, new(30, 1)),
+            [new ReferenceStyleShot(0m, 1m, ReferenceMotionCategory.Static)], StyleMetric.Unknown(),
+            new ReferenceCaptionAvailability(ReferenceCaptionAvailabilityStatus.Unavailable, ReferenceCaptionUnavailableReason.WindowsOcrUnavailable));
+        StyleProfile v3 = new(legacy.Id, legacy.RevisionId, legacy.Pacing, legacy.Speech, legacy.Visual,
+            new CaptionStyleProfile(new(CaptionLayout.Unknown, 0m)), new TransitionStyleProfile(new(TransitionKind.Cut, 1m)),
+            legacy.Audio, legacy.Provenance, measurements);
+        CaptionAppearance appearance = new(CreateRecipe().Captions, CaptionFontPreset.Montserrat, CaptionHighlightKind.ActiveWord, "#FFFF00", 0.001m, 0.9m, true);
+        StyleProfile v4 = new(v3, StyleProfileRevisionId.New(), appearance);
+        const long owner = 123456;
+        Guid session = Guid.NewGuid();
+        SqliteStyleProfileStore store = new(database.ConnectionString);
+        await store.StartIntakeAsync(session, owner, owner, CancellationToken.None);
+        await store.SetIntakeNameAsync(session, owner, "V4", CancellationToken.None);
+        await store.AttachReferenceAsync(session, owner, reference, CancellationToken.None);
+
+        Assert.IsType<PublishStyleProfileRevisionResult.Created>(await store.PublishAsync(session, owner, v4, analysis, CancellationToken.None));
+        await new SqliteMigrationRunner(database.ConnectionString).InitializeAsync(CancellationToken.None);
+        var restored = await new SqliteStyleProfileStore(database.ConnectionString).GetRevisionAsync(owner, v4.RevisionId, CancellationToken.None);
+
+        Assert.Equal(4, restored?.Profile.SchemaVersion);
+        Assert.Equal(appearance, restored?.Profile.CaptionAppearance);
+        Assert.Equal(v4.Fingerprint, restored?.Profile.Fingerprint);
+    }
+
+    [Fact]
     public async Task PublishedRevisionAndActiveSelectionSurviveNewStoreInstance()
     {
         await using TemporarySqliteDatabase database = await TemporarySqliteDatabase.CreateAsync();
@@ -124,7 +285,7 @@ public sealed class SqliteStyleProfileStoreTests
         StoredStyleProfileRevision? restored = await new SqliteStyleProfileStore(database.ConnectionString)
             .GetRevisionAsync(userId, profile.RevisionId, CancellationToken.None);
 
-        Assert.Equal(StyleProfile.CurrentSchemaVersion, restored?.Profile.SchemaVersion);
+        Assert.Equal(3, restored?.Profile.SchemaVersion);
         Assert.Equal(120m, restored?.Profile.ReferenceAnalysis?.BeatsPerMinute.Value);
         Assert.Equal(profile.Fingerprint, restored?.Profile.Fingerprint);
     }

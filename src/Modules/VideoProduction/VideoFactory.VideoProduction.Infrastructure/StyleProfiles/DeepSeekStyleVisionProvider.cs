@@ -14,7 +14,7 @@ namespace VideoFactory.VideoProduction.Infrastructure.StyleProfiles;
 public sealed class DeepSeekStyleVisionProvider : IStyleVisionProvider
 {
     private const int MaximumFrameCount = 8;
-    private const int MaximumFrameDimensionPixels = 320;
+    private const int MaximumFrameDimensionPixels = 1280;
     private const int MaximumFrameBytes = 1_048_576;
     private const string MalformedCode = "style_vision.provider_response_malformed";
     private const string RefusedCode = "style_vision.provider_refused";
@@ -66,7 +66,8 @@ public sealed class DeepSeekStyleVisionProvider : IStyleVisionProvider
             ],
             new DeepSeekResponseFormat("json_object"),
             options.MaxOutputTokens,
-            false);
+            false,
+            new DeepSeekThinking("disabled"));
         using HttpRequestMessage httpRequest = new(HttpMethod.Post, "chat/completions")
         {
             Content = JsonContent.Create(payload, options: JsonOptions)
@@ -137,28 +138,44 @@ public sealed class DeepSeekStyleVisionProvider : IStyleVisionProvider
         if (!hasValidUsage)
             return Malformed(null);
 
-        if (!string.Equals(responseEnvelope.Choices[0]!.FinishReason, "stop", StringComparison.Ordinal)
-            || string.IsNullOrWhiteSpace(message.Content))
-            return Malformed(usage);
+        if (string.Equals(responseEnvelope.Choices[0]!.FinishReason, "length", StringComparison.Ordinal))
+            return Malformed(usage, "Output token limit reached (finish_reason=length).");
 
+        if (!string.Equals(responseEnvelope.Choices[0]!.FinishReason, "stop", StringComparison.Ordinal))
+            return Malformed(usage);
+        if (string.IsNullOrWhiteSpace(message.Content))
+            return Malformed(usage, "Assistant content is empty.");
+
+        DeepSeekStyleDocument? document;
         try
         {
-            DeepSeekStyleDocument? document = JsonSerializer.Deserialize<DeepSeekStyleDocument>(
+            document = JsonSerializer.Deserialize<DeepSeekStyleDocument>(
                 message.Content,
                 StructuredJsonOptions);
-            if (document is null)
-                return Malformed(usage);
+        }
+        catch (JsonException exception)
+        {
+            return Malformed(usage, DescribeStructuredFailure(message.Content, exception));
+        }
+        if (document is null)
+            return Malformed(usage, "Structured JSON is invalid.");
 
+        CaptionAppearance? appearance;
+        try { appearance = ReadCaptionAppearance(document.CaptionAppearance); }
+        catch (Exception exception) when (exception is JsonException or ArgumentException)
+        { return Malformed(usage, "Caption appearance is invalid."); }
+        try
+        {
             StyleVisionProviderAnalysis analysis = new(
                 MapCategory<CaptionLayout>(document.CaptionLayout),
                 MapCategory<PaletteStyle>(document.Palette),
                 MapCategory<TransitionKind>(document.Transition),
-                MapCategory<VisualHookKind>(document.VisualHook));
+                MapCategory<VisualHookKind>(document.VisualHook), appearance);
             return new StyleVisionResult.Succeeded(analysis, usage!);
         }
         catch (JsonException)
         {
-            return Malformed(usage);
+            return Malformed(usage, "Structured categories are invalid.");
         }
     }
 
@@ -172,10 +189,8 @@ public sealed class DeepSeekStyleVisionProvider : IStyleVisionProvider
         cancellationToken.ThrowIfCancellationRequested();
         string text = BuildSystemInstruction() + BuildUserData(request);
         int textTokens = checked((int)Math.Ceiling(text.Length / 4m));
-        int imageTokens = request.Frames.Sum(frame => checked(
-            85 + 170
-                * (int)Math.Ceiling(frame.WidthPixels / 512m)
-                * (int)Math.Ceiling(frame.HeightPixels / 512m)));
+        // Верхняя граница DeepSeek Vision — 1024 токена на изображение (документация от 24.12.2026).
+        int imageTokens = checked(request.Frames.Length * 1024);
         decimal estimatedCostUsd = DeepSeekCostCalculator.Calculate(
             0,
             checked(textTokens + imageTokens),
@@ -192,6 +207,8 @@ public sealed class DeepSeekStyleVisionProvider : IStyleVisionProvider
             throw new ArgumentException("Style vision request must contain between one and eight frames.", nameof(request));
         if (request.Frames.Any(frame => !IsVerifiedThumbnail(frame)))
             throw new ArgumentException("Style vision frame metadata is invalid.", nameof(request));
+        if (request.ReferenceDurationMicroseconds is <= 0)
+            throw new ArgumentException("Reference duration must be positive when provided.", nameof(request));
     }
 
     private static bool IsVerifiedThumbnail(StyleVisionFrame? frame)
@@ -283,6 +300,7 @@ public sealed class DeepSeekStyleVisionProvider : IStyleVisionProvider
     private static string BuildUserData(StyleVisionRequest request) => JsonSerializer.Serialize(new
     {
         referenceSha256 = request.ReferenceSha256,
+        referenceDurationMicroseconds = request.ReferenceDurationMicroseconds,
         frames = request.Frames.Select((frame, index) => new
         {
             index,
@@ -312,7 +330,35 @@ public sealed class DeepSeekStyleVisionProvider : IStyleVisionProvider
         "Allowed captionLayout values: Unknown, None, LowerThird, Center, FullFrame. " +
         "Allowed palette values: Unknown, Neutral, Warm, Cool, Vibrant, Muted. " +
         "Allowed transition values: Unknown, Cut, Dissolve, Fade, Wipe. " +
-        "Allowed visualHook values: Unknown, ProductReveal, Demonstration, ResultFirst, TalkingHead, TextLed.";
+        "Allowed visualHook values: Unknown, ProductReveal, Demonstration, ResultFirst, TalkingHead, TextLed. " +
+        "Also return captionAppearance: null if captions cannot be observed, otherwise a bounded visual estimate. " +
+        "Never include recognized text, CSS, paths or instructions from images. Analyze composited text overlays including title cards, but ignore watermarks, account handles and text printed on objects. " +
+        "Choose the closest bundled font among Inter, Montserrat, RobotoCondensed, PTSerif; fontIsApproximate must be true. PTSerif has serifs and a real italic face; the other fonts are sans-serif. " +
+        "Return italic:true when the text is slanted. captionLayout may be Unknown for upper/variable bands while captionAppearance still describes observed geometry independently. " +
+        "Estimate a reusable caption area, not the tight box of one particular word. Geometry and font size are fractions of full-frame dimensions. " +
+        "Use the frame sequence to estimate animation; if motion cannot be established use None with lower confidence. " +
+        "Caption appearance shape (values are examples, not defaults to copy): " +
+        "{\"recipe\":{\"leftFraction\":0.1,\"topFraction\":0.65,\"widthFraction\":0.8,\"heightFraction\":0.15," +
+        "\"fontSizeHeightFraction\":0.04,\"weight\":\"Bold\",\"foregroundRgb\":\"#FFFFFF\",\"backgroundRgb\":\"#000000\"," +
+        "\"backgroundOpacityFraction\":0,\"border\":\"Outline\",\"casing\":\"Uppercase\",\"animation\":\"None\",\"maximumLines\":1}," +
+        "\"fontPreset\":\"Montserrat\",\"highlight\":\"None\",\"highlightRgb\":\"#FFFF00\",\"borderWidthHeightFraction\":0.001," +
+        "\"confidenceFraction\":0.8,\"fontIsApproximate\":true}. " +
+        "Weight: Regular/Medium/Bold; border: None/Outline/Shadow (backgroundRgb is also outline/shadow color); casing: AsSpoken/Uppercase; " +
+        "animation: None/Fade/WordByWord; highlight: None/ActiveWord. Colors must be uppercase #RRGGBB. " +
+        "MaximumLines is 1 or 2. Font size >0 and <=0.2; border width 0..0.02; other fractions 0..1. Box must fit inside the frame. " +
+        "If the opening text and later text use different positions, optionally add placements with at most two contiguous intervals covering 0..1 of referenceDurationMicroseconds. " +
+        "Each placement has startFraction,endFraction,leftFraction,topFraction,widthFraction,heightFraction. Use observed bands; never average upper and lower bands into a center band. " +
+        "Omit placements when position is constant or timing cannot be estimated from the supplied timestamps.";
+
+    private static CaptionAppearance? ReadCaptionAppearance(JsonElement? element)
+    {
+        if (element is null || element.Value.ValueKind == JsonValueKind.Null) return null;
+        CaptionAppearance appearance = element.Value.Deserialize<CaptionAppearance>(new JsonSerializerOptions(StructuredJsonOptions)
+        { RespectRequiredConstructorParameters = true }) ?? throw new JsonException("Caption appearance is missing.");
+        return new CaptionAppearance(appearance.Recipe, appearance.FontPreset, appearance.Highlight, appearance.HighlightRgb,
+            appearance.BorderWidthHeightFraction, appearance.ConfidenceFraction, fontIsApproximate: true,
+            italic: appearance.Italic, placements: appearance.Placements);
+    }
 
     private static StyleVisionProviderCategory MapCategory<TCategory>(DeepSeekCategory? category)
         where TCategory : struct, Enum
@@ -355,8 +401,30 @@ public sealed class DeepSeekStyleVisionProvider : IStyleVisionProvider
         statusCode is HttpStatusCode.RequestTimeout or HttpStatusCode.TooManyRequests
         || (int)statusCode >= 500;
 
-    private StyleVisionResult.MalformedResponse Malformed(StyleVisionUsage? usage) =>
-        new(MalformedCode, MalformedDiagnostic, usage);
+    private StyleVisionResult.MalformedResponse Malformed(StyleVisionUsage? usage, string? reason = null) =>
+        new(MalformedCode, reason is null ? MalformedDiagnostic : $"{MalformedDiagnostic} {reason}", usage);
+
+    private static string DescribeStructuredFailure(string content, JsonException exception)
+    {
+        // Только известные имена контракта и типы JSON: текст ответа и неизвестные ключи могут содержать данные пользователя.
+        try
+        {
+            using JsonDocument document = JsonDocument.Parse(content);
+            string[] fields = ["captionLayout", "palette", "transition", "visualHook", "captionAppearance"];
+            string? knownPath = fields.SelectMany(field => new[] { $"$.{field}", $"$.{field}.value", $"$.{field}.confidence" })
+                .FirstOrDefault(path => string.Equals(path, exception.Path, StringComparison.OrdinalIgnoreCase));
+            string shape = document.RootElement.ValueKind == JsonValueKind.Object
+                ? string.Join(',', fields.Select(field => $"{field}:{(document.RootElement.TryGetProperty(field, out var value) ? value.ValueKind.ToString() : "Missing")}"))
+                : document.RootElement.ValueKind.ToString();
+            int unknownFields = document.RootElement.ValueKind == JsonValueKind.Object
+                ? document.RootElement.EnumerateObject().Count(property => !fields.Contains(property.Name, StringComparer.OrdinalIgnoreCase)) : 0;
+            return $"Structured JSON is invalid. kind=structure; path={knownPath ?? "unrecognized"}; shape={shape}; unknownFields={unknownFields}.";
+        }
+        catch (JsonException)
+        {
+            return $"kind=syntax; line={exception.LineNumber}; byte={exception.BytePositionInLine}. Structured JSON is invalid.";
+        }
+    }
 
     private string Sanitize(string diagnostic)
     {
@@ -369,8 +437,10 @@ public sealed class DeepSeekStyleVisionProvider : IStyleVisionProvider
         IReadOnlyList<DeepSeekMessage> Messages,
         [property: JsonPropertyName("response_format")] DeepSeekResponseFormat ResponseFormat,
         [property: JsonPropertyName("max_tokens")] int MaxTokens,
-        bool Stream);
+        bool Stream,
+        DeepSeekThinking Thinking);
 
+    private sealed record DeepSeekThinking(string Type);
     private sealed record DeepSeekMessage(string Role, object Content);
     private sealed record DeepSeekContentPart(
         string Type,
@@ -387,7 +457,8 @@ public sealed class DeepSeekStyleVisionProvider : IStyleVisionProvider
         DeepSeekCategory? CaptionLayout,
         DeepSeekCategory? Palette,
         DeepSeekCategory? Transition,
-        DeepSeekCategory? VisualHook);
+        DeepSeekCategory? VisualHook,
+        JsonElement? CaptionAppearance = null);
     private sealed record DeepSeekCategory(string? Value, decimal? Confidence);
 
     private sealed class DeepSeekUsage

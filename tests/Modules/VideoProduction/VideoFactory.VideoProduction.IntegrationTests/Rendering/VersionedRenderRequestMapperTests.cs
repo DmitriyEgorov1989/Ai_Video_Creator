@@ -19,6 +19,27 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Rendering;
 public sealed class VersionedRenderRequestMapperTests
 {
     [Fact]
+    public void MapsCaptionAppearanceIntoV7WithoutAddingPathsOrCss()
+    {
+        ArtifactId master = ArtifactId.New();
+        EditPlanRevision revision = CreateV6Revision(ArtifactId.New(), master, new string('a', 64));
+        CaptionAppearance appearance = new(new CaptionRecipe(0.1m, 0.6m, 0.8m, 0.2m, 0.04m,
+            CaptionWeight.Bold, "#FFFFFF", "#000000", 0m, CaptionBorder.Outline, CaptionCasing.Uppercase,
+            CaptionAnimationKind.WordByWord, 1), CaptionFontPreset.Montserrat, CaptionHighlightKind.ActiveWord, "#FFFF00", 0.001m, 0.9m, true);
+        revision = revision with { Presentation = revision.Presentation! with { CaptionAppearance = appearance } };
+
+        var result = Assert.IsType<RenderRequestMappingResult.Success>(VersionedRenderRequestMapper.Map(
+            revision, CreateAssets(revision, master), Path.GetFullPath("output.mp4"), new OutputEncodingProfile(4_000_000, 128_000, 2_097_152)));
+
+        using JsonDocument document = JsonDocument.Parse(result.Json);
+        JsonElement plan = document.RootElement.GetProperty("plan");
+        Assert.Equal(7, plan.GetProperty("schemaVersion").GetInt32());
+        Assert.Equal("Montserrat", plan.GetProperty("captionAppearance").GetProperty("fontPreset").GetString());
+        Assert.Equal(0.04m, plan.GetProperty("captionAppearance").GetProperty("recipe").GetProperty("fontSizeHeightFraction").GetDecimal());
+        Assert.DoesNotContain("Path", plan.GetRawText(), StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
     public void MapsPersistedV6ToRenderRequestV2UsingVerifiedArtifactAssets()
     {
         ArtifactId originalId = ArtifactId.New();

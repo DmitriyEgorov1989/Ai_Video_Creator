@@ -9,6 +9,7 @@ using VideoFactory.VideoProduction.Application.StyleProfiles;
 using VideoFactory.VideoProduction.Application.Media;
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Timeline;
+using VideoFactory.VideoProduction.Domain.Media;
 
 namespace VideoFactory.VideoProduction.Infrastructure.StyleProfiles;
 
@@ -87,6 +88,7 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
         string? workingDirectory = null;
         try
         {
+            MediaMetadata? probedMetadata = null;
             if (mediaProbe is not null)
             {
                 MediaProbeResult probe = await mediaProbe.ProbeAsync(
@@ -97,6 +99,7 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
                     return Failed("analysis.mimic_duration_limit", "Reference duration exceeds the configured limit before Mimic startup.");
                 if (probe.Metadata.VideoStreams.Length == 0)
                     return Failed("analysis.mimic_video_missing", "Reference does not contain a video stream.");
+                probedMetadata = probe.Metadata;
             }
             await using FileStream referenceStream = new(
                 request.FilePath, FileMode.Open, FileAccess.Read, FileShare.Read, 64 * 1024,
@@ -148,7 +151,7 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             if (!string.Equals(referenceSha256, hashAfterAnalysis, StringComparison.Ordinal))
                 return Failed("analysis.mimic_reference_hash_mismatch", "Reference bytes changed during Mimic analysis.");
 
-            return ParseResult(call.TextContent[0], referenceSha256);
+            return ParseResult(call.TextContent[0], referenceSha256, probedMetadata);
         }
         catch (OperationCanceledException) when (budgetExceeded.IsCancellationRequested)
         {
@@ -219,7 +222,7 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
     /// <inheritdoc />
     public void Dispose() => sessionSlots.Dispose();
 
-    private ReferenceStyleStructureResult ParseResult(string text, string referenceSha256)
+    private ReferenceStyleStructureResult ParseResult(string text, string referenceSha256, MediaMetadata? probedMetadata)
     {
         try
         {
@@ -244,8 +247,8 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             decimal fps = ReadPositiveDecimal(styleSpec, "fps");
             if (fps > 1_000m) throw new JsonException("Mimic styleSpec fps exceeds the supported range.");
 
-            ValidateEmptyArray(styleSpec, "transitions");
-            ValidateEmptyArray(styleSpec, "overlayChanges");
+            ValidateTransitions(styleSpec, durationSeconds);
+            ValidateOverlayChanges(styleSpec, durationSeconds);
             ValidateArray(styleSpec, "beats", JsonValueKind.Number);
             if (styleSpec.GetProperty("captions").ValueKind != JsonValueKind.Null)
                 return InvalidOutput("Mimic captions must be unavailable on Windows.");
@@ -273,7 +276,15 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             decimal shotTimelineSeconds = measuredShots[^1].End;
             if (shotTimelineSeconds <= 0m)
                 throw new JsonException("Mimic shot timeline must be positive.");
-            if (shotTimelineSeconds != durationSeconds)
+            // Mimic округляет границы shots до сотых секунды и использует VIDEO duration,
+            // а durationSeconds берёт из контейнера. Допускаем только малый хвост при
+            // подтверждённых аудиопотоке и длительности контейнера; сами shots не растягиваем.
+            decimal durationDifference = durationSeconds - shotTimelineSeconds;
+            bool roundedEndpoint = Math.Abs(durationDifference) <= 0.005m;
+            bool verifiedAudioPadding = durationDifference is > 0m and <= 0.100m
+                && probedMetadata is not null && !probedMetadata.AudioStreams.IsEmpty
+                && Math.Abs(probedMetadata.DurationMicroseconds / 1_000_000m - durationSeconds) <= 0.005m;
+            if (!roundedEndpoint && !verifiedAudioPadding)
                 throw new JsonException("Mimic shot timeline must match the measured duration.");
 
             ImmutableArray<ReferenceStyleShot> shots = measuredShots
@@ -382,11 +393,45 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzer : IReferenceStyleStr
             throw new JsonException($"Mimic {propertyName} has an invalid shape.");
     }
 
-    private static void ValidateEmptyArray(JsonElement parent, string propertyName)
+    private static void ValidateOverlayChanges(JsonElement parent, decimal durationSeconds)
     {
-        JsonElement element = parent.GetProperty(propertyName);
-        if (element.ValueKind != JsonValueKind.Array || element.GetArrayLength() != 0)
-            throw new JsonException($"Mimic {propertyName} contains unsupported measurements.");
+        JsonElement changes = parent.GetProperty("overlayChanges");
+        if (changes.ValueKind != JsonValueKind.Array || changes.GetArrayLength() > 1_000)
+            throw new JsonException("Mimic overlayChanges must be an array of at most 1000 timestamps.");
+        foreach (JsonElement change in changes.EnumerateArray())
+        {
+            if (change.ValueKind != JsonValueKind.Number || !change.TryGetDecimal(out decimal time)
+                || time < 0m || time > durationSeconds)
+                throw new JsonException("Mimic overlayChanges contains an invalid timestamp.");
+        }
+        // Времена смены наложений не являются разрешёнными монтажными операциями профиля V3.
+    }
+
+    private static void ValidateTransitions(JsonElement parent, decimal durationSeconds)
+    {
+        JsonElement transitions = parent.GetProperty("transitions");
+        if (transitions.ValueKind != JsonValueKind.Array || transitions.GetArrayLength() > 1_000)
+            throw new JsonException("Mimic transitions must be an array of at most 1000 measurements.");
+        foreach (JsonElement transition in transitions.EnumerateArray())
+        {
+            if (transition.ValueKind != JsonValueKind.Object
+                || !(HasExactlyProperties(transition, "time", "kind", "durationSeconds")
+                    || HasExactlyProperties(transition, "time", "kind", "durationSeconds", "direction")))
+                throw new JsonException("Mimic transition has an invalid shape.");
+            decimal time = ReadNonNegativeDecimal(transition, "time");
+            decimal length = ReadPositiveDecimal(transition, "durationSeconds");
+            if (time > durationSeconds || length > durationSeconds)
+                throw new JsonException("Mimic transition measurements exceed the reference duration.");
+            JsonElement kind = transition.GetProperty("kind");
+            if (kind.ValueKind != JsonValueKind.String
+                || kind.GetString() is not ("cut" or "dissolve" or "dip-to-black" or "dip-to-white" or "wipe"))
+                throw new JsonException("Mimic transition kind is unsupported.");
+            if (transition.TryGetProperty("direction", out JsonElement direction)
+                && (kind.GetString() != "wipe" || direction.ValueKind != JsonValueKind.String
+                    || direction.GetString() is not ("left" or "right" or "up" or "down")))
+                throw new JsonException("Mimic transition direction is invalid.");
+            // Проверяем ответ закреплённого провайдера, но не переносим непроверенные эффекты в профиль V3.
+        }
     }
 
     private static bool HasExactlyProperties(JsonElement element, params string[] expected)

@@ -4,7 +4,8 @@
   "title": "AnalysisResult",
   "oneOf": [
     { "$ref": "#/$defs/legacyAnalysis" },
-    { "$ref": "#/$defs/multiSourceAnalysis" }
+    { "$ref": "#/$defs/multiSourceAnalysis" },
+    { "$ref": "analysis-result.v4.schema.json" }
   ],
   "$defs": {
     "legacyAnalysis": {

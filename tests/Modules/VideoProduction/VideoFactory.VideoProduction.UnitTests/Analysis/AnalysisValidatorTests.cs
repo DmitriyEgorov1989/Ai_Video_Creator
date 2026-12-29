@@ -11,6 +11,15 @@ namespace VideoFactory.VideoProduction.UnitTests.Analysis;
 public sealed class AnalysisValidatorTests
 {
     [Fact]
+    public void StaticMeasurementsMustBeOrderedNonOverlappingAndInsideMaster()
+    {
+        var fixture = VideoFactory.VideoProduction.UnitTests.Fixtures.ValidPlanFixture.Create();
+        var analysis = fixture.Analysis with { SchemaVersion = 4,
+            StaticIntervals = [new(0, 5_000_000), new(4_000_000, 19_000_000)] };
+        Assert.Contains(AnalysisValidator.Validate(analysis, fixture.Assets), issue => issue.Code == "analysis.static_intervals_invalid");
+    }
+
+    [Fact]
     public void ValidMultiSourceAnalysisAllowsIndependentLocalTimelines()
     {
         ArtifactId originalA = ArtifactId.New();

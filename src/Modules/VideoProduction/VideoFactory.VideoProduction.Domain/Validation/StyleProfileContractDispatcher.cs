@@ -21,7 +21,7 @@ public abstract record StyleProfileContractResult
     public sealed record UnsupportedVersion(int Version) : StyleProfileContractResult;
 }
 
-/// <summary>Выбирает и проверяет JSON-контракт StyleProfile V1, V2 или V3.</summary>
+/// <summary>Выбирает и проверяет JSON-контракт StyleProfile V1–V4.</summary>
 public static class StyleProfileContractDispatcher
 {
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
@@ -43,17 +43,19 @@ public static class StyleProfileContractDispatcher
                 || !document.RootElement.TryGetProperty("schemaVersion", out JsonElement versionElement)
                 || !versionElement.TryGetInt32(out int version))
                 return Invalid("style_profile.schema_version_required", "Style profile schemaVersion must be an integer.");
-            if (version is not (StyleProfile.LegacySchemaVersion or StyleProfile.RecipeSchemaVersion or StyleProfile.CurrentSchemaVersion))
+            if (version is not (StyleProfile.LegacySchemaVersion or StyleProfile.RecipeSchemaVersion or StyleProfile.ReferenceSchemaVersion or StyleProfile.CurrentSchemaVersion))
                 return new StyleProfileContractResult.UnsupportedVersion(version);
             bool hasEditingRecipe = document.RootElement.TryGetProperty("editingRecipe", out _);
             bool hasReferenceAnalysis = document.RootElement.TryGetProperty("referenceAnalysis", out _);
             if (version == StyleProfile.LegacySchemaVersion && hasEditingRecipe
                 || version == StyleProfile.RecipeSchemaVersion && !hasEditingRecipe
-                || version == StyleProfile.CurrentSchemaVersion && hasEditingRecipe)
+                || version >= StyleProfile.ReferenceSchemaVersion && hasEditingRecipe)
                 return Invalid("style_profile.contract_invalid", "Editing recipe does not match the style profile schema version.");
-            if (version == StyleProfile.CurrentSchemaVersion && !hasReferenceAnalysis
-                || version != StyleProfile.CurrentSchemaVersion && hasReferenceAnalysis)
+            if (version >= StyleProfile.ReferenceSchemaVersion && !hasReferenceAnalysis
+                || version < StyleProfile.ReferenceSchemaVersion && hasReferenceAnalysis)
                 return Invalid("style_profile.contract_invalid", "Reference analysis does not match the style profile schema version.");
+            if (version != StyleProfile.CurrentSchemaVersion && document.RootElement.TryGetProperty("captionAppearance", out _))
+                return Invalid("style_profile.contract_invalid", "Caption appearance requires V4.");
 
             StyleProfile? profile = JsonSerializer.Deserialize<StyleProfile>(json, JsonOptions);
             return profile is null

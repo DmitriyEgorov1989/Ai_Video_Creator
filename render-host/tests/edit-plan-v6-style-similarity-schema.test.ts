@@ -15,6 +15,19 @@ async function loadJson(fileName: string): Promise<any> {
   return JSON.parse(await readFile(path.join(root, "contracts", fileName), "utf8"));
 }
 
+test("Edit Plan V7 schema carries caption appearance and preserves closed V6 operations", async () => {
+  const ajv = new Ajv2020({allErrors: true});
+  for (const name of ["edit-plan.v5.schema.json", "edit-plan.v6.schema.json", "style-profile.v2.schema.json", "style-profile.v3.schema.json", "style-profile.v4.schema.json"])
+    ajv.addSchema(await loadJson(name));
+  const validate = ajv.compile(await loadJson("edit-plan.v7.schema.json"));
+  const plan = await loadJson("fixtures/edit-plan.v6.valid.json");
+  plan.schemaVersion = 7;
+  plan.captionAppearance = await loadJson("fixtures/caption-appearance.v1.valid.json");
+  assert.equal(validate(plan), true, JSON.stringify(validate.errors));
+  plan.captionAppearance.recipe.css = "position:fixed";
+  assert.equal(validate(plan), false);
+});
+
 function similaritySemantics(value: any): string[] {
   const metrics = Object.values(value.metrics) as any[];
   const measured = metrics.filter((metric) => metric.status === "Measured");
@@ -84,7 +97,7 @@ test("Edit Plan V6 schema accepts closed frame-only style execution", async () =
 
 test("Render Request V2 accepts Edit Plan V3 through V6", async () => {
   const ajv = new Ajv2020({allErrors: true});
-  for (const name of ["edit-plan.schema.json", "edit-plan.v2.schema.json", "edit-plan.v3.schema.json", "edit-plan.v4.schema.json", "edit-plan.v5.schema.json", "edit-plan.v6.schema.json"]) {
+  for (const name of ["edit-plan.schema.json", "edit-plan.v2.schema.json", "edit-plan.v3.schema.json", "edit-plan.v4.schema.json", "edit-plan.v5.schema.json", "edit-plan.v6.schema.json", "edit-plan.v7.schema.json", "style-profile.v2.schema.json", "style-profile.v3.schema.json", "style-profile.v4.schema.json"]) {
     ajv.addSchema(await loadJson(name));
   }
   const validate = ajv.compile(await loadJson("render-request.schema.json"));

@@ -13,6 +13,36 @@ type AjvConstructor = new (options: {allErrors: boolean}) => {
 };
 const Ajv2020 = createRequire(import.meta.url)("ajv/dist/2020.js").default as AjvConstructor;
 
+test("style profile V4 carries bounded caption appearance without accepting CSS or arbitrary fonts", async () => {
+  const ajv = new Ajv2020({allErrors: true});
+  ajv.addSchema(await loadJson("style-profile.v2.schema.json"));
+  ajv.addSchema(await loadJson("style-profile.v3.schema.json"));
+  const validate = ajv.compile(await loadJson("style-profile.v4.schema.json"));
+  const fixture = await loadJson("fixtures/style-profile.v3.valid.json") as any;
+  const recipe = (await loadJson("fixtures/style-profile.v2.valid.json") as any).editingRecipe.captions;
+  fixture.schemaVersion = 4;
+  fixture.captionAppearance = {recipe, fontPreset: "Montserrat", highlight: "ActiveWord", highlightRgb: "#FFFF00",
+    borderWidthHeightFraction: 0.001, confidenceFraction: 0.9, fontIsApproximate: true};
+  assert.equal(validate(fixture), true, JSON.stringify(validate.errors));
+  fixture.captionAppearance.ownerApproval = {previewSha256: "a".repeat(64), approvedAt: "2026-12-24T12:00:00Z"};
+  fixture.captionAppearance.confidenceFraction = 0;
+  assert.equal(validate(fixture), true, JSON.stringify(validate.errors));
+  for (const approval of [null, {}, {previewSha256: "invalid", approvedAt: "2026-12-24T12:00:00Z"},
+    {previewSha256: "a".repeat(64), approvedAt: "yesterday"}]) {
+    const invalid = structuredClone(fixture);
+    invalid.captionAppearance.ownerApproval = approval;
+    assert.equal(validate(invalid), false);
+  }
+  for (const [field, value] of [["fontPreset", "remote-font"], ["css", "color:red"], ["confidenceFraction", 2], ["borderWidthHeightFraction", 1]]) {
+    const invalid = structuredClone(fixture);
+    invalid.captionAppearance[field as string] = value;
+    assert.equal(validate(invalid), false);
+  }
+  const invalid = structuredClone(fixture);
+  invalid.captionAppearance.recipe.maximumLines = 3;
+  assert.equal(validate(invalid), false);
+});
+
 async function loadJson(fileName: string): Promise<unknown> {
   return JSON.parse(await readFile(path.join(root, "contracts", fileName), "utf8"));
 }

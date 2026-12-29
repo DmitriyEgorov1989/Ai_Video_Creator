@@ -43,8 +43,10 @@ public sealed class StyleProfileContainerTests
             string video = Path.Combine(root, "reference.mp4");
             ProcessStartInfo ffmpeg = new("ffmpeg") { UseShellExecute = false };
             foreach (string argument in new[] { "-nostdin", "-v", "error", "-f", "lavfi", "-i",
-                "color=c=blue:s=360x640:r=30", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
-                "-t", "3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", video })
+                "color=c=white:s=360x640:r=30:d=3", "-f", "lavfi", "-i", "color=c=black:s=360x640:r=30:d=3",
+                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+                "-filter_complex", "[0:v][1:v]concat=n=2:v=1:a=0[v]", "-map", "[v]", "-map", "2:a",
+                "-t", "6", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", video })
                 ffmpeg.ArgumentList.Add(argument);
             using (Process encoding = Process.Start(ffmpeg)!)
             {
@@ -93,7 +95,7 @@ public sealed class StyleProfileContainerTests
                     var revision = await new SqliteStyleProfileStore(connection)
                         .GetRevisionAsync(123, selection.RevisionId, deadline.Token);
                     Assert.NotNull(revision);
-                    Assert.Equal(3, revision.Profile.SchemaVersion);
+                    Assert.Equal(4, revision.Profile.SchemaVersion);
                     Assert.Equal(reference, revision.ReferenceArtifactId);
                     await response;
                     return;

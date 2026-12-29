@@ -1,4 +1,5 @@
 using System.Collections.Immutable;
+using System.Text.Json.Serialization;
 using VideoFactory.VideoProduction.Domain.Analysis;
 using VideoFactory.VideoProduction.Domain.Editing;
 using VideoFactory.VideoProduction.Domain.Identifiers;
@@ -406,6 +407,7 @@ public interface IPlanningAttemptStore
 /// <param name="Audio">Решение Audio Director или <see langword="null"/>.</param>
 /// <param name="StyleProfile">Неизменяемая проекция закреплённого профиля или <see langword="null"/>, если профиль не был выбран.</param>
 /// <param name="StyleExecution">Детерминированная проекция Style Profile V3 или <see langword="null"/> для прежних путей.</param>
+/// <param name="CaptionAppearance">Оформление из V4 или <see langword="null"/> при недоступном/недостоверном измерении.</param>
 public sealed record ReelsPresentationPlan(
     ReelsStyleConfiguration Style,
     CaptionDirectorDecision? Captions,
@@ -413,7 +415,8 @@ public sealed record ReelsPresentationPlan(
     SmartReframeDecision? Reframe,
     AudioDirectorDecision? Audio,
     PinnedStyleProfileProjection? StyleProfile = null,
-    StyleExecutionProjection? StyleExecution = null)
+    StyleExecutionProjection? StyleExecution = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] CaptionAppearance? CaptionAppearance = null)
 {
     /// <summary>Создаёт presentation из результатов единого skill engine.</summary>
     /// <param name="style">Разрешённые параметры style.</param>

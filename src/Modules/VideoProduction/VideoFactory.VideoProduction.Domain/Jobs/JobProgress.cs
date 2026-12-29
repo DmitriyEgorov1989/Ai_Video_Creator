@@ -429,6 +429,22 @@ public sealed class JobProgress
         return Next(JobStatus.Completed, ProductionStage.Delivery);
     }
 
+    /// <summary>Возвращает неудачный рендер в работу после явной проверки утверждённого плана.</summary>
+    /// <returns>Running/Rendering с прежним режимом; история попыток не сбрасывается.</returns>
+    public JobProgress ResumeRendering()
+    {
+        Require(JobStatus.Failed, ProductionStage.Rendering);
+        return Next(JobStatus.Running, ProductionStage.Rendering);
+    }
+
+    /// <summary>Возобновляет технически неудачную критику готового рендера после явной проверки плана.</summary>
+    /// <returns>Running/Critique с прежним режимом; рендер и история попыток сохраняются.</returns>
+    public JobProgress ResumeCritique()
+    {
+        Require(JobStatus.Failed, ProductionStage.Critique);
+        return Next(JobStatus.Running, ProductionStage.Critique);
+    }
+
     /// <summary>
     /// Завершает ошибкой задание, находящееся в незавершённом состоянии.
     /// </summary>

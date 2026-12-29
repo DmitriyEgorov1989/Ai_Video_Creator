@@ -133,6 +133,24 @@ export type EditPlanV5 = Omit<EditPlanV4, "schemaVersion"> & {
 export type MotionPresetV6 = "static" | "subtle-pan" | "subtle-zoom" | "subtle-zoom-pan";
 export type MotionEasingV6 = "linear" | "ease-in-out";
 
+export interface CaptionAppearance {
+  ownerApproval?: {previewSha256: string; approvedAt: string};
+  recipe: {
+    leftFraction: number; topFraction: number; widthFraction: number; heightFraction: number;
+    fontSizeHeightFraction: number; weight: "Regular" | "Medium" | "Bold";
+    foregroundRgb: string; backgroundRgb: string; backgroundOpacityFraction: number;
+    border: "None" | "Outline" | "Shadow"; casing: "AsSpoken" | "Uppercase";
+    animation: "None" | "Fade" | "WordByWord"; maximumLines: 1 | 2;
+  };
+  fontPreset: "Inter" | "Montserrat" | "RobotoCondensed" | "PTSerif";
+  highlight: "None" | "ActiveWord"; highlightRgb: string;
+  borderWidthHeightFraction: number; confidenceFraction: number; fontIsApproximate: boolean;
+  italic?: boolean;
+  placements?: Array<{startFraction: number; endFraction: number; leftFraction: number; topFraction: number; widthFraction: number; heightFraction: number}>;
+}
+
+export type EditPlanV7 = Omit<EditPlanV6, "schemaVersion"> & {schemaVersion: 7; captionAppearance: CaptionAppearance};
+
 export type EditPlanV6 = Omit<EditPlanV5, "schemaVersion" | "presentation"> & {
   schemaVersion: 6;
   presentation: EditPlanV5["presentation"] & { fontPreset: "Inter" };
@@ -198,7 +216,7 @@ export interface RenderRequestV2 {
   schemaVersion: 2;
   jobId: string;
   variantId: string;
-  plan: EditPlanV3 | EditPlanV4 | EditPlanV5 | EditPlanV6;
+  plan: EditPlanV3 | EditPlanV4 | EditPlanV5 | EditPlanV6 | EditPlanV7;
   assets: RenderSourceAssetV2[];
   outputPath: string;
   encoding: {

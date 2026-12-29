@@ -8,6 +8,34 @@ namespace VideoFactory.Bot.Tests.Telegram;
 
 public sealed class StyleProfileCreationWorkerTests
 {
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RevisionCompletionReportsApproximateOrUnavailableCaptionStyle(bool hasAppearance)
+    {
+        StoredStyleProfile profile = new(StyleProfileId.New(), 123, "Test", "TEST", DateTimeOffset.UtcNow);
+        StoredStyleProfileRevision old = CreateRevision(profile.Id);
+        StyleProfile source = new(old.Profile.Id, old.Profile.RevisionId, old.Profile.Pacing, old.Profile.Speech,
+            old.Profile.Visual, old.Profile.Captions, new TransitionStyleProfile(new(TransitionKind.Cut, 1m)), old.Profile.Audio,
+            old.Profile.Provenance, new ReferenceStyleAnalysis(new(3_000, 360, 640, new(30, 1)),
+                [new(0m, 1m, ReferenceMotionCategory.Static)], StyleMetric.Unknown(),
+                new(ReferenceCaptionAvailabilityStatus.Unavailable, ReferenceCaptionUnavailableReason.WindowsOcrUnavailable)));
+        CaptionAppearance? appearance = hasAppearance ? new(new(0.1m, 0.6m, 0.8m, 0.2m, 0.04m, CaptionWeight.Bold,
+            "#FFFFFF", "#000000", 0m, CaptionBorder.None, CaptionCasing.AsSpoken, CaptionAnimationKind.None, 1),
+            CaptionFontPreset.Inter, CaptionHighlightKind.None, "#FFFF00", 0m, 0.9m, true) : null;
+        StoredStyleProfileRevision revision = old with { Profile = new StyleProfile(source, StyleProfileRevisionId.New(), appearance) };
+        WorkerStore store = new(CreateIntake(StyleProfileIntakeStatus.Analyzing) with { BaseRevisionId = source.RevisionId });
+        CapturingResponder responder = new();
+        StubWorker worker = new(store, responder, new CreateStyleProfileResult.Created(profile, revision,
+            new ActiveStyleProfileSelection(123, profile.Id, revision.Profile.RevisionId, DateTimeOffset.UtcNow)));
+
+        await worker.RunOnceAsync(CancellationToken.None);
+
+        string message = Assert.Single(responder.Messages);
+        Assert.StartsWith("Шаблон обновлён и выбран.", message, StringComparison.Ordinal);
+        Assert.Contains(hasAppearance ? "приблизительно" : "не распознано", message, StringComparison.Ordinal);
+    }
+
     [Fact]
     public async Task RunOnceCreatesOnlyAnalyzingIntakeAndReportsSuccess()
     {

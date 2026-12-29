@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-video-factory.local/contracts/style-profile.v4.schema.json",
+  "title": "StyleProfileV4",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "id", "revisionId", "pacing", "speech", "visual", "captions", "transitions", "audio", "provenance", "referenceAnalysis", "fingerprint"],
+  "properties": {
+    "schemaVersion": {"const": 4},
+    "id": {"$ref": "style-profile.v2.schema.json#/$defs/id"},
+    "revisionId": {"$ref": "style-profile.v2.schema.json#/$defs/id"},
+    "pacing": {"$ref": "style-profile.v3.schema.json#/properties/pacing"},
+    "speech": {"$ref": "style-profile.v3.schema.json#/properties/speech"},
+    "visual": {"$ref": "style-profile.v3.schema.json#/properties/visual"},
+    "captions": {"$ref": "style-profile.v2.schema.json#/properties/captions"},
+    "transitions": {"$ref": "style-profile.v3.schema.json#/properties/transitions"},
+    "audio": {"$ref": "style-profile.v3.schema.json#/properties/audio"},
+    "provenance": {"$ref": "style-profile.v3.schema.json#/properties/provenance"},
+    "referenceAnalysis": {"$ref": "style-profile.v3.schema.json#/$defs/referenceAnalysis"},
+    "fingerprint": {"$ref": "style-profile.v2.schema.json#/$defs/hash"},
+    "captionAppearance": {"$ref": "#/$defs/captionAppearance"}
+  },
+  "$defs": {
+    "captionAppearance": {
+      "type": "object", "additionalProperties": false,
+      "required": ["recipe", "fontPreset", "highlight", "highlightRgb", "borderWidthHeightFraction", "confidenceFraction", "fontIsApproximate"],
+      "properties": {
+        "recipe": {"allOf": [
+          {"$ref": "style-profile.v2.schema.json#/$defs/captionRecipe"},
+          {"type": "object", "properties": {
+            "maximumLines": {"type": "integer", "minimum": 1, "maximum": 2},
+            "fontSizeHeightFraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 0.2}
+          }}
+        ]},
+        "fontPreset": {"enum": ["Inter", "Montserrat", "RobotoCondensed", "PTSerif"]},
+        "highlight": {"enum": ["None", "ActiveWord"]},
+        "highlightRgb": {"type": "string", "pattern": "^#[0-9A-F]{6}$"},
+        "borderWidthHeightFraction": {"type": "number", "minimum": 0, "maximum": 0.02},
+        "confidenceFraction": {"type": "number", "minimum": 0, "maximum": 1},
+        "fontIsApproximate": {"type": "boolean"},
+        "italic": {"type": "boolean"},
+        "placements": {"type": "array", "maxItems": 2, "items": {"$ref": "#/$defs/captionPlacement"}},
+        "ownerApproval": {
+          "type": "object", "additionalProperties": false,
+          "required": ["previewSha256", "approvedAt"],
+          "properties": {
+            "previewSha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+            "approvedAt": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,7})?(Z|\\+00:00)$"}
+          }
+        }
+      }
+    },
+    "captionPlacement": {
+      "type": "object", "additionalProperties": false,
+      "required": ["startFraction", "endFraction", "leftFraction", "topFraction", "widthFraction", "heightFraction"],
+      "properties": {
+        "startFraction": {"type": "number", "minimum": 0, "exclusiveMaximum": 1},
+        "endFraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "leftFraction": {"type": "number", "minimum": 0, "maximum": 1},
+        "topFraction": {"type": "number", "minimum": 0, "maximum": 1},
+        "widthFraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+        "heightFraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}
+      }
+    }
+  }
+}

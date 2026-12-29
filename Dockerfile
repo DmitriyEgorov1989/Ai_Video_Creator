@@ -32,7 +32,7 @@ RUN --mount=from=browser-cache,target=/browser-cache,ro \
 COPY render-host/src/ src/
 COPY render-host/scripts/prepare-fonts.mjs scripts/prepare-fonts.mjs
 COPY render-host/tsconfig.json render-host/tsconfig.build.json ./
-RUN npm run prepare-fonts && npm run build
+RUN NODE_USE_ENV_PROXY=1 npm run prepare-fonts && npm run build
 
 FROM render-source AS render-build
 RUN npm prune --omit=dev

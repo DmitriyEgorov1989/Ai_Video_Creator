@@ -154,6 +154,81 @@ class WhisperModel:
                 self.assertEqual("", result.stdout)
                 self.assertIn("whisper.failed: ValueError:", result.stderr)
 
+    def test_omits_zero_duration_only_segment_and_preserves_valid_speech(self):
+        result = self.run_worker('''
+from types import SimpleNamespace as Item
+class WhisperModel:
+    def __init__(self, *args, **kwargs):
+        pass
+    def transcribe(self, *args, **kwargs):
+        return iter([
+            Item(text=" unaligned", start=0, end=1,
+                 words=[Item(word=" unaligned", start=1, end=1)]),
+            Item(text=" valid", start=2, end=3,
+                 words=[Item(word=" valid", start=2, end=3)]),
+        ]), None
+''')
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({"schemaVersion": 1, "segments": [
+            {"text": "valid", "startMicroseconds": 2_000_000, "endMicroseconds": 3_000_000,
+             "words": [{"text": "valid", "startMicroseconds": 2_000_000, "endMicroseconds": 3_000_000}]}
+        ]}, json.loads(result.stdout))
+        self.assertIn("whisper.omitted_unaligned_segment", result.stderr)
+        self.assertNotIn("unaligned\"", result.stdout)
+
+    def test_only_unaligned_words_produce_empty_transcript_without_invented_timing(self):
+        result = self.run_worker('''
+from types import SimpleNamespace as Item
+class WhisperModel:
+    def __init__(self, *args, **kwargs):
+        pass
+    def transcribe(self, *args, **kwargs):
+        return iter([Item(text=" private-text", start=1, end=3,
+                          words=[Item(word=" private-text", start=2, end=2)])]), None
+''')
+
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.assertEqual({"schemaVersion": 1, "segments": []}, json.loads(result.stdout))
+        self.assertIn("whisper.omitted_unaligned_segment", result.stderr)
+        self.assertNotIn("private-text", result.stderr)
+
+    def test_zero_duration_words_outside_master_are_not_silently_discarded(self):
+        result = self.run_worker('''
+from types import SimpleNamespace as Item
+class WhisperModel:
+    def __init__(self, *args, **kwargs):
+        pass
+    def transcribe(self, *args, **kwargs):
+        return iter([Item(text=" invalid", start=1, end=3,
+                          words=[Item(word=" invalid", start=30, end=30)])]), None
+''')
+
+        self.assertEqual(1, result.returncode)
+        self.assertEqual("", result.stdout)
+        self.assertIn("whisper.failed: ValueError:", result.stderr)
+
+    def test_missing_alignment_diagnostic_distinguishes_empty_text_from_missing_words(self):
+        for text, words, expected in [
+            (" ", "[]", "Speech segment text is empty."),
+            ("private-text", "None", "Speech segment has no word timings."),
+            ("private-text", '[Item(word=" private-text", start=30, end=30)]',
+             "Zero-duration words cannot be omitted from an invalid segment."),
+        ]:
+            with self.subTest(expected=expected):
+                result = self.run_worker(f'''
+from types import SimpleNamespace as Item
+class WhisperModel:
+    def __init__(self, *args, **kwargs):
+        pass
+    def transcribe(self, *args, **kwargs):
+        return iter([Item(text={text!r}, start=1, end=3, words={words})]), None
+''')
+                self.assertEqual(1, result.returncode)
+                self.assertEqual("", result.stdout)
+                self.assertIn(expected, result.stderr)
+                self.assertNotIn("private-text", result.stderr)
+
     def test_uses_utf8_for_text_and_diagnostics_independently_of_system_encoding(self):
         result = self.run_worker('''
 from types import SimpleNamespace as Item

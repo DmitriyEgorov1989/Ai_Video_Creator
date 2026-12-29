@@ -10,6 +10,7 @@ using VideoFactory.VideoProduction.Domain.Jobs;
 using VideoFactory.VideoProduction.Domain.Analysis;
 using VideoFactory.VideoProduction.Domain.Editing;
 using VideoFactory.VideoProduction.Domain.Identifiers;
+using VideoFactory.VideoProduction.Domain.Timeline;
 using VideoFactory.VideoProduction.Application.Media;
 using VideoFactory.VideoProduction.Infrastructure.Storage;
 
@@ -219,6 +220,14 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
                 return StageExecutionResult.Retryable(similarityCancelled.ErrorCode, similarityCancelled.ErrorMessage);
             styleSimilarity = (StyleSimilarityCritiqueResult.Published)similarityResult;
         }
+        MultiSourceAnalysisResult? measuredSource = null;
+        if (!measured.FrozenIntervals.IsEmpty && analysisSource is not null)
+        {
+            measuredSource = await analysisSource.ReadAsync(job.JobId, cancellationToken);
+            if (measuredSource?.RevisionId == revision.Plan.AnalysisRevisionId)
+                measured = measured with { FrozenIntervals = [.. measured.FrozenIntervals.Where(interval =>
+                    !IsExpectedSourceStillness(interval, revision.Plan, measuredSource))] };
+        }
         if (measured.BlackIntervals.IsEmpty && measured.FrozenIntervals.IsEmpty && !audioPeakExceeded)
         {
             string? reportError = await PublishObjectiveReportAsync(
@@ -255,7 +264,7 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
                 "The objective defect remains after the allowed number of remounts.");
         }
 
-        MultiSourceAnalysisResult? analysis = await analysisSource.ReadAsync(
+        MultiSourceAnalysisResult? analysis = measuredSource ?? await analysisSource.ReadAsync(
             job.JobId,
             cancellationToken);
         if (analysis is null || analysis.RevisionId != revision.Plan.AnalysisRevisionId)
@@ -469,6 +478,36 @@ public sealed class CritiqueStageExecutor : IJobStageExecutor
         && value.ValueKind == JsonValueKind.String
         && Guid.TryParse(value.GetString(), out Guid actual)
         && actual == expected;
+
+    private static bool IsExpectedSourceStillness(OutputRange observed, EditPlan plan, MultiSourceAnalysisResult analysis)
+    {
+        List<OutputRange> expected = [];
+        foreach (VideoClip clip in plan.Video.Clips)
+        {
+            var source = analysis.Sources.FirstOrDefault(item => item.MasterAssetId == clip.Mapping.MasterAssetId
+                && item.OriginalAssetId == clip.Mapping.OriginalAssetId);
+            if (source?.StaticIntervals is not { IsDefault: false } intervals) continue;
+            foreach (MasterRange interval in intervals)
+            {
+                long start = Math.Max(interval.StartMicroseconds, clip.Mapping.Master.StartMicroseconds);
+                long end = Math.Min(interval.EndMicroseconds, clip.Mapping.Master.EndMicroseconds);
+                if (end <= start) continue;
+                decimal scale = clip.Output.DurationFrames / (decimal)clip.Mapping.Master.DurationMicroseconds;
+                int first = clip.Output.StartFrame + (int)decimal.Floor((start - clip.Mapping.Master.StartMicroseconds) * scale);
+                int last = clip.Output.StartFrame + (int)decimal.Ceiling((end - clip.Mapping.Master.StartMicroseconds) * scale);
+                if (last > first) expected.Add(new OutputRange(first, last));
+            }
+        }
+        int cursor = observed.StartFrame;
+        foreach (OutputRange interval in expected.OrderBy(item => item.StartFrame))
+        {
+            if (interval.EndFrame <= cursor) continue;
+            if (interval.StartFrame > cursor) return false;
+            cursor = interval.EndFrame;
+            if (cursor >= observed.EndFrame) return true;
+        }
+        return false;
+    }
 
     private static bool IsRetryableSimilarityFailure(string errorCode) =>
         errorCode is "style_similarity.artifact_publish_failed"

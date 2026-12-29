@@ -1,0 +1,44 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-video-factory.local/contracts/analysis-result.v4.schema.json",
+  "title": "Single-source chronological analysis V4",
+  "type": "object", "additionalProperties": false,
+  "required": ["schemaVersion", "revisionId", "originalAssetId", "masterAssetId", "speech", "pauses", "scenes", "allowedSegments", "features"],
+  "properties": {
+    "schemaVersion": {"const": 4},
+    "revisionId": {"$ref": "#/$defs/id"}, "originalAssetId": {"$ref": "#/$defs/id"}, "masterAssetId": {"$ref": "#/$defs/id"},
+    "speech": {"type": "array", "items": {"$ref": "#/$defs/speech"}},
+    "pauses": {"$ref": "#/$defs/ranges"}, "staticIntervals": {"$ref": "#/$defs/ranges"},
+    "scenes": {"type": "array", "items": {"type": "object", "additionalProperties": false, "required": ["interval"], "properties": {"interval": {"$ref": "#/$defs/range"}}}},
+    "allowedSegments": {"type": "array", "items": {"$ref": "#/$defs/segment"}},
+    "features": {"$ref": "#/$defs/features"}
+  },
+  "$defs": {
+    "id": {"type": "object", "additionalProperties": false, "required": ["value"], "properties": {
+      "value": {"type": "string", "pattern": "^(?!00000000-0000-0000-0000-000000000000$)[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"}, "isEmpty": {"const": false}}},
+    "fraction": {"type": "number", "minimum": 0, "maximum": 1},
+    "range": {"type": "object", "additionalProperties": false, "required": ["startMicroseconds", "endMicroseconds"], "properties": {
+      "startMicroseconds": {"type": "integer", "minimum": 0}, "endMicroseconds": {"type": "integer", "exclusiveMinimum": 0}, "durationMicroseconds": {"type": "integer", "exclusiveMinimum": 0}}},
+    "ranges": {"type": "array", "items": {"$ref": "#/$defs/range"}},
+    "word": {"type": "object", "additionalProperties": false, "required": ["text", "interval"], "properties": {"text": {"type": "string", "minLength": 1}, "interval": {"$ref": "#/$defs/range"}}},
+    "speech": {"type": "object", "additionalProperties": false, "required": ["text", "interval", "words"], "properties": {
+      "text": {"type": "string", "minLength": 1}, "interval": {"$ref": "#/$defs/range"}, "words": {"type": "array", "items": {"$ref": "#/$defs/word"}}, "segmentId": {"anyOf": [{"$ref": "#/$defs/id"}, {"type": "null"}]}}},
+    "mapping": {"type": "object", "additionalProperties": false, "required": ["originalAssetId", "original", "masterAssetId", "master"], "properties": {
+      "originalAssetId": {"$ref": "#/$defs/id"}, "masterAssetId": {"$ref": "#/$defs/id"}, "original": {"$ref": "#/$defs/range"}, "master": {"$ref": "#/$defs/range"}}},
+    "quality": {"type": "object", "additionalProperties": false, "required": ["motion", "sharpness", "exposure", "audioEnergy", "technicalValidity", "technicalIssues"], "properties": {
+      "motion": {"$ref": "#/$defs/fraction"}, "sharpness": {"$ref": "#/$defs/fraction"}, "exposure": {"$ref": "#/$defs/fraction"}, "audioEnergy": {"$ref": "#/$defs/fraction"},
+      "technicalValidity": {"type": "boolean"}, "technicalIssues": {"type": "array", "items": {"type": "string"}}}},
+    "segment": {"type": "object", "additionalProperties": false, "required": ["id", "mapping", "speechSegmentIds", "sceneIndexes", "features", "confidence", "reasons", "isApproved"], "properties": {
+      "id": {"$ref": "#/$defs/id"}, "mapping": {"$ref": "#/$defs/mapping"}, "speechSegmentIds": {"type": "array", "items": {"$ref": "#/$defs/id"}},
+      "sceneIndexes": {"type": "array", "items": {"type": "integer", "minimum": 0}}, "features": {"$ref": "#/$defs/quality"}, "confidence": {"$ref": "#/$defs/fraction"},
+      "reasons": {"type": "array", "items": {"type": "string"}}, "isApproved": {"type": "boolean"}}},
+    "segmentFeatures": {"type": "object", "additionalProperties": false, "required": ["segmentId", "semanticRelevance", "sharpness", "composition", "motion", "audioEnergy", "confidence"], "properties": {
+      "segmentId": {"$ref": "#/$defs/id"}, "semanticRelevance": {"$ref": "#/$defs/fraction"}, "sharpness": {"$ref": "#/$defs/fraction"}, "composition": {"$ref": "#/$defs/fraction"},
+      "motion": {"$ref": "#/$defs/fraction"}, "audioEnergy": {"$ref": "#/$defs/fraction"}, "confidence": {"$ref": "#/$defs/fraction"}, "duplicateGroup": {"type": ["string", "null"]}}},
+    "observation": {"type": "object", "additionalProperties": false, "required": ["segmentId", "masterTimeMicroseconds", "x", "y", "width", "height", "confidence"], "properties": {
+      "segmentId": {"$ref": "#/$defs/id"}, "masterTimeMicroseconds": {"type": "integer", "minimum": 0}, "x": {"$ref": "#/$defs/fraction"}, "y": {"$ref": "#/$defs/fraction"},
+      "width": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}, "height": {"type": "number", "exclusiveMinimum": 0, "maximum": 1}, "confidence": {"$ref": "#/$defs/fraction"}}},
+    "features": {"type": "object", "additionalProperties": false, "required": ["schemaVersion", "segments"], "properties": {
+      "schemaVersion": {"const": 1}, "segments": {"type": "array", "items": {"$ref": "#/$defs/segmentFeatures"}}, "focalObservations": {"type": "array", "items": {"$ref": "#/$defs/observation"}}}}
+  }
+}

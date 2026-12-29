@@ -87,15 +87,19 @@ public sealed class StyleProfileReferenceSource : IStyleProfileReferenceSource
                 return Failure("style_profile.reference_hash_mismatch", "The reference artifact hash does not match its record.");
 
             string frameDirectory = $"style-profiles/intake/{sessionId:N}/frames";
+            StoredStyleProfileRevision? basis = intake.BaseRevisionId is { } baseRevision
+                ? await styleProfileStore.GetRevisionAsync(telegramUserId, baseRevision, cancellationToken) : null;
+            if (intake.BaseRevisionId is not null && (basis is null || basis.ReferenceArtifactId != artifact.ArtifactId))
+                return Failure("style_profile.revision_mismatch", "The base revision does not match the owned reference.");
             return new StyleProfileReferenceSourceResult.Loaded(new StyleProfileReference(
                 artifact.ArtifactId,
                 new StyleReferenceAnalysisRequest(
                     referencePath,
                     actualSha256,
                     workspaceRoot,
-                    frameDirectory),
+                    frameDirectory, VisualFramesOnly: basis is not null),
                 costLimitUsd,
-                confidenceThresholdFraction));
+                confidenceThresholdFraction) { BaseProfile = basis?.Profile });
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

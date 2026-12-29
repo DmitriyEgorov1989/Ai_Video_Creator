@@ -154,9 +154,148 @@ public sealed class MimicMcpReferenceStyleStructureAnalyzerTests
             29.970031m);
     }
 
+    [Fact]
+    public async Task AcceptsBoundedAudioContainerPaddingWithoutStretchingShotFractions()
+    {
+        using var workspace = new TemporaryWorkspace();
+        var session = new FakeMimicMcpSession(
+            [new MimicMcpTool("analyze_reference", PinnedSchemaSha256)],
+            new MimicMcpCallResult(false, [ValidResultText.Replace("\"durationSeconds\": 6", "\"durationSeconds\": 6.046")]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(ValidOptions(workspace.Path),
+            new FakeMimicMcpSessionFactory(session), mediaProbe: new PaddingProbe(6_046_000, true));
+
+        var result = Assert.IsType<ReferenceStyleStructureResult.Succeeded>(
+            await sut.AnalyzeAsync(new(workspace.VideoPath), CancellationToken.None));
+
+        Assert.Equal(6046, result.Analysis.Metadata.DurationMilliseconds);
+        Assert.Equal(2m / 6m, result.Analysis.Shots[0].EndFraction);
+        Assert.Equal(1m, result.Analysis.Shots[^1].EndFraction);
+    }
+
+    private sealed class PaddingProbe(long duration, bool audio) : IMediaProbe
+    {
+        public Task<MediaProbeResult> ProbeAsync(ProbeRequest request, CancellationToken token) =>
+            Task.FromResult(MediaProbeResult.Succeeded(new MediaMetadata("mp4", duration,
+                [new VideoStreamMetadata(0, "h264", 360, 640, null, false, 0)],
+                audio ? [new AudioStreamMetadata(1, "aac", 48_000, 2)] : [])));
+    }
+
+    [Theory]
+    [InlineData("6.046", 6_046_000, false)]
+    [InlineData("6.101", 6_101_000, true)]
+    [InlineData("5.990", 5_990_000, true)]
+    [InlineData("6.046", 7_000_000, true)]
+    [InlineData("6.046", 0, true)]
+    public async Task RejectsUnverifiedOrExcessiveTimelineDifference(string duration, long probeDuration, bool audio)
+    {
+        using var workspace = new TemporaryWorkspace();
+        var session = new FakeMimicMcpSession(
+            [new MimicMcpTool("analyze_reference", PinnedSchemaSha256)],
+            new MimicMcpCallResult(false, [ValidResultText.Replace("\"durationSeconds\": 6", $"\"durationSeconds\": {duration}")]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(ValidOptions(workspace.Path),
+            new FakeMimicMcpSessionFactory(session), mediaProbe: probeDuration == 0 ? null : new PaddingProbe(probeDuration, audio));
+
+        var result = Assert.IsType<ReferenceStyleStructureResult.Failed>(
+            await sut.AnalyzeAsync(new(workspace.VideoPath), CancellationToken.None));
+
+        Assert.Equal("analysis.mimic_output_invalid", result.ErrorCode);
+    }
+
+    [Theory]
+    [InlineData("5.996")]
+    [InlineData("6.004")]
+    public async Task AcceptsCentisecondEndpointRoundingWithoutInventingShotTime(string duration)
+    {
+        using var workspace = new TemporaryWorkspace();
+        var session = new FakeMimicMcpSession(
+            [new MimicMcpTool("analyze_reference", PinnedSchemaSha256)],
+            new MimicMcpCallResult(false, [ValidResultText.Replace("\"durationSeconds\": 6", $"\"durationSeconds\": {duration}")]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(ValidOptions(workspace.Path), new FakeMimicMcpSessionFactory(session));
+
+        var result = Assert.IsType<ReferenceStyleStructureResult.Succeeded>(
+            await sut.AnalyzeAsync(new(workspace.VideoPath), CancellationToken.None));
+
+        Assert.Equal(2m / 6m, result.Analysis.Shots[0].EndFraction);
+        Assert.Equal(1m, result.Analysis.Shots[^1].EndFraction);
+    }
+
+    [Theory]
+    [InlineData("cut", "")]
+    [InlineData("dissolve", "")]
+    [InlineData("dip-to-black", "")]
+    [InlineData("dip-to-white", "")]
+    [InlineData("wipe", ",\"direction\":\"left\"")]
+    public async Task ValidTransitionMeasurementsDoNotDiscardSupportedAnalysis(string kind, string direction)
+    {
+        using var workspace = new TemporaryWorkspace();
+        var session = new FakeMimicMcpSession(
+            [new MimicMcpTool("analyze_reference", PinnedSchemaSha256)],
+            new MimicMcpCallResult(false, [ValidResultText.Replace("\"transitions\": []",
+                $"\"transitions\": [{{\"time\":2,\"kind\":\"{kind}\",\"durationSeconds\":0.033{direction}}}]")]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(
+            ValidOptions(workspace.Path), new FakeMimicMcpSessionFactory(session));
+
+        ReferenceStyleStructureResult result = await sut.AnalyzeAsync(new(workspace.VideoPath), CancellationToken.None);
+
+        var success = Assert.IsType<ReferenceStyleStructureResult.Succeeded>(result);
+        Assert.Equal(6_000, success.Analysis.Metadata.DurationMilliseconds);
+        Assert.Equal(2, success.Analysis.Shots.Length);
+        Assert.Equal(ReferenceMotionCategory.Pan, success.Analysis.Shots[0].Motion);
+        Assert.Equal(120m, success.Analysis.BeatsPerMinute.Value);
+    }
+
+    [Theory]
+    [InlineData("null")]
+    [InlineData("{}")]
+    [InlineData("[1]")]
+    [InlineData("[{\"time\":2,\"kind\":\"cut\"}]")]
+    [InlineData("[{\"time\":-1,\"kind\":\"cut\",\"durationSeconds\":0.1}]")]
+    [InlineData("[{\"time\":7,\"kind\":\"cut\",\"durationSeconds\":0.1}]")]
+    [InlineData("[{\"time\":2,\"kind\":\"cut\",\"durationSeconds\":7}]")]
+    [InlineData("[{\"time\":2,\"kind\":\"cut\",\"durationSeconds\":0}]")]
+    [InlineData("[{\"time\":2,\"kind\":\"invented\",\"durationSeconds\":0.1}]")]
+    [InlineData("[{\"time\":2,\"kind\":\"cut\",\"durationSeconds\":0.1,\"direction\":\"left\"}]")]
+    [InlineData("[{\"time\":2,\"kind\":\"wipe\",\"durationSeconds\":0.1,\"direction\":\"diagonal\"}]")]
+    [InlineData("[{\"time\":2,\"kind\":\"cut\",\"durationSeconds\":0.1,\"time\":3}]")]
+    public async Task MalformedTransitionMeasurementsRemainRejected(string transitions)
+    {
+        using var workspace = new TemporaryWorkspace();
+        var session = new FakeMimicMcpSession(
+            [new MimicMcpTool("analyze_reference", PinnedSchemaSha256)],
+            new MimicMcpCallResult(false, [ValidResultText.Replace("\"transitions\": []", $"\"transitions\": {transitions}")]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(
+            ValidOptions(workspace.Path), new FakeMimicMcpSessionFactory(session));
+
+        ReferenceStyleStructureResult result = await sut.AnalyzeAsync(new(workspace.VideoPath), CancellationToken.None);
+
+        Assert.Equal("analysis.mimic_output_invalid", Assert.IsType<ReferenceStyleStructureResult.Failed>(result).ErrorCode);
+    }
+
+    [Fact]
+    public async Task ValidOverlayMeasurementsDoNotDiscardSupportedAnalysis()
+    {
+        using var workspace = new TemporaryWorkspace();
+        var session = new FakeMimicMcpSession(
+            [new MimicMcpTool("analyze_reference", PinnedSchemaSha256)],
+            new MimicMcpCallResult(false, [ValidResultText.Replace("\"overlayChanges\": []", "\"overlayChanges\": [1,3.5]")]));
+        using var sut = new MimicMcpReferenceStyleStructureAnalyzer(
+            ValidOptions(workspace.Path), new FakeMimicMcpSessionFactory(session));
+
+        ReferenceStyleStructureResult result = await sut.AnalyzeAsync(new(workspace.VideoPath), CancellationToken.None);
+
+        var success = Assert.IsType<ReferenceStyleStructureResult.Succeeded>(result);
+        Assert.Equal(6_000, success.Analysis.Metadata.DurationMilliseconds);
+        Assert.Equal(2, success.Analysis.Shots.Length);
+        Assert.Equal(120m, success.Analysis.BeatsPerMinute.Value);
+    }
+
     [Theory]
     [InlineData("\"transitions\": []", "\"transitions\": [{ \"kind\": \"dissolve\" }]")]
-    [InlineData("\"overlayChanges\": []", "\"overlayChanges\": [1]")]
+    [InlineData("\"overlayChanges\": []", "\"overlayChanges\": [-1]")]
+    [InlineData("\"overlayChanges\": []", "\"overlayChanges\": [7]")]
+    [InlineData("\"overlayChanges\": []", "\"overlayChanges\": [\"1\"]")]
+    [InlineData("\"overlayChanges\": []", "\"overlayChanges\": [{}]")]
+    [InlineData("\"overlayChanges\": []", "\"overlayChanges\": null")]
     [InlineData("\"durationSeconds\": 6", "\"durationSeconds\": 7")]
     public async Task RejectsUnsupportedOrInconsistentMeasuredStructure(string current, string replacement)
     {

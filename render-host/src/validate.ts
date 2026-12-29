@@ -75,11 +75,11 @@ function validatePlan(value: unknown, issues: ValidationIssue[]): boolean {
     return false;
   }
 
-  if ([2, 3, 4, 5, 6].includes(Number(value.schemaVersion))) {
+  if ([2, 3, 4, 5, 6, 7].includes(Number(value.schemaVersion))) {
     validatePlanV2(value, issues);
     return issues.length === 0;
   }
-  if (value.schemaVersion !== 1) issues.push(issue("schema_version", "plan.schemaVersion", "Only schema versions 1 through 6 are supported."));
+  if (value.schemaVersion !== 1) issues.push(issue("schema_version", "plan.schemaVersion", "Only schema versions 1 through 7 are supported."));
   for (const name of ["jobId", "variantId", "revisionId", "analysisRevisionId"]) requiredString(value[name], `plan.${name}`, issues);
   if (!Number.isInteger(value.seed)) issues.push(issue("seed_invalid", "plan.seed", "Seed must be an integer."));
   if (value.template !== "dynamic") issues.push(issue("template_unknown", "plan.template", "Only the dynamic template is supported."));
@@ -159,6 +159,52 @@ function validatePlan(value: unknown, issues: ValidationIssue[]): boolean {
   return issues.length === 0;
 }
 
+function validCaptionAppearance(value: unknown): boolean {
+  if (!isRecord(value) || !isRecord(value.recipe)) return false;
+  const r = value.recipe;
+  const keys = ["recipe", "fontPreset", "highlight", "highlightRgb", "borderWidthHeightFraction", "confidenceFraction", "fontIsApproximate"];
+  const recipeKeys = ["leftFraction", "topFraction", "widthFraction", "heightFraction", "fontSizeHeightFraction", "weight",
+    "foregroundRgb", "backgroundRgb", "backgroundOpacityFraction", "border", "casing", "animation", "maximumLines"];
+  if (Object.keys(value).some(k => ![...keys, "italic", "placements", "ownerApproval"].includes(k)) || keys.some(k => !(k in value))
+    || Object.keys(r).length !== recipeKeys.length || recipeKeys.some(k => !(k in r))) return false;
+  const number = (v: unknown, min: number, max: number): v is number => typeof v === "number" && Number.isFinite(v) && v >= min && v <= max;
+  const color = (v: unknown) => typeof v === "string" && /^#[0-9A-F]{6}$/.test(v);
+  const oneOf = (v: unknown, values: readonly string[]) => typeof v === "string" && values.includes(v);
+  if ("italic" in value && typeof value.italic !== "boolean") return false;
+  if ("ownerApproval" in value) {
+    const approval = value.ownerApproval;
+    if (!isRecord(approval) || Object.keys(approval).length !== 2
+      || typeof approval.previewSha256 !== "string" || !/^[0-9a-f]{64}$/.test(approval.previewSha256)
+      || typeof approval.approvedAt !== "string" || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,7})?(Z|\+00:00)$/.test(approval.approvedAt)
+      || !Number.isFinite(Date.parse(approval.approvedAt)) || Date.parse(approval.approvedAt) <= Date.parse("0001-01-01T00:00:00Z")) return false;
+  }
+  if ("placements" in value) {
+    if (!Array.isArray(value.placements) || value.placements.length > 2) return false;
+    let end = 0;
+    for (const p of value.placements) {
+      const placementKeys = ["startFraction", "endFraction", "leftFraction", "topFraction", "widthFraction", "heightFraction"];
+      if (!isRecord(p) || Object.keys(p).length !== 6 || placementKeys.some(k => !(k in p))
+        || p.startFraction !== end || !number(p.endFraction, 0, 1) || p.endFraction <= end
+        || !number(p.leftFraction, 0, 1) || !number(p.topFraction, 0, 1)
+        || !number(p.widthFraction, Number.MIN_VALUE, 1) || !number(p.heightFraction, Number.MIN_VALUE, 1)
+        || p.leftFraction + p.widthFraction > 1 || p.topFraction + p.heightFraction > 1) return false;
+      end = p.endFraction;
+    }
+    if (value.placements.length > 0 && end !== 1) return false;
+  }
+  return number(r.leftFraction, 0, 1) && number(r.topFraction, 0, 1)
+    && number(r.widthFraction, Number.MIN_VALUE, 1) && number(r.heightFraction, Number.MIN_VALUE, 1)
+    && r.leftFraction + r.widthFraction <= 1 && r.topFraction + r.heightFraction <= 1
+    && number(r.fontSizeHeightFraction, Number.MIN_VALUE, 0.2) && number(r.backgroundOpacityFraction, 0, 1)
+    && oneOf(r.weight, ["Regular", "Medium", "Bold"]) && color(r.foregroundRgb) && color(r.backgroundRgb)
+    && oneOf(r.border, ["None", "Outline", "Shadow"]) && oneOf(r.casing, ["AsSpoken", "Uppercase"])
+    && oneOf(r.animation, ["None", "Fade", "WordByWord"]) && [1, 2].includes(Number(r.maximumLines)) && typeof r.maximumLines === "number"
+    && oneOf(value.fontPreset, ["Inter", "Montserrat", "RobotoCondensed", "PTSerif"])
+    && oneOf(value.highlight, ["None", "ActiveWord"]) && color(value.highlightRgb)
+    && number(value.borderWidthHeightFraction, 0, 0.02) && number(value.confidenceFraction, 0, 1)
+    && typeof value.fontIsApproximate === "boolean";
+}
+
 function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[]): void {
   for (const name of ["jobId", "variantId", "revisionId", "analysisRevisionId"]) requiredString(value[name], `plan.${name}`, issues);
   const output = value.output;
@@ -172,7 +218,7 @@ function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[
     duration = typeof output.durationFrames === "number" ? output.durationFrames : 0;
   }
   const sourceDurations = new Map<string, number>();
-  if ([3, 4, 5, 6].includes(Number(value.schemaVersion))) {
+  if ([3, 4, 5, 6, 7].includes(Number(value.schemaVersion))) {
     const sources = value.sources;
     if (!Array.isArray(sources) || sources.length === 0) {
       issues.push(issue("source_invalid", "plan.sources", "At least one source identity is required."));
@@ -214,7 +260,7 @@ function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[
       const sourceAssetValid = requiredString(clip.sourceAssetId, `${path}.sourceAssetId`, issues);
       validSourceRange(clip.source, `${path}.source`, issues);
       const masterRangeValid = validSourceRange(clip.master, `${path}.master`, issues);
-      if ([3, 4, 5, 6].includes(Number(value.schemaVersion)) && sourceAssetValid) {
+      if ([3, 4, 5, 6, 7].includes(Number(value.schemaVersion)) && sourceAssetValid) {
         const sourceDuration = sourceDurations.get(clip.sourceAssetId as string);
         if (sourceDuration === undefined) {
           issues.push(issue("source_unknown", `${path}.sourceAssetId`, "Clip must reference a declared Master source."));
@@ -350,15 +396,17 @@ function validatePlanV2(value: Record<string, unknown>, issues: ValidationIssue[
     }
   }
   if (!Array.isArray(value.skills)) issues.push(issue("skills_invalid", "plan.skills", "Applied skills must be an array."));
-  else if ([4, 5, 6].includes(Number(value.schemaVersion))) validateV4Skills(value.skills, issues);
+  else if ([4, 5, 6, 7].includes(Number(value.schemaVersion))) validateV4Skills(value.skills, issues);
   if (value.profile !== undefined && value.profile !== "instagram-reels") issues.push(issue("enum_unknown", "plan.profile", "Unknown output profile."));
   if (value.style !== undefined && (!isRecord(value.style)
     || !["auto", "expert-clean", "dynamic-viral", "cinematic", "premium-ads"].includes(String(value.style.requested))
     || !["expert-clean", "dynamic-viral", "cinematic", "premium-ads"].includes(String(value.style.resolved)))) {
     issues.push(issue("enum_unknown", "plan.style", "Unknown requested or resolved style."));
   }
-  if (value.schemaVersion === 5 || value.schemaVersion === 6) validateV5Presentation(value, issues);
-  if (value.schemaVersion === 6) validateV6StyleExecution(value, duration, issues);
+  if (value.schemaVersion === 5 || value.schemaVersion === 6 || value.schemaVersion === 7) validateV5Presentation(value, issues);
+  if (value.schemaVersion === 6 || value.schemaVersion === 7) validateV6StyleExecution(value, duration, issues);
+  if (value.schemaVersion === 7 && !validCaptionAppearance(value.captionAppearance))
+    issues.push(issue("caption_appearance.invalid", "plan.captionAppearance", "V7 requires bounded caption appearance."));
 }
 
 function validateV6StyleExecution(value: Record<string, unknown>, duration: number, issues: ValidationIssue[]): void {
@@ -487,7 +535,7 @@ function validateV6StyleExecution(value: Record<string, unknown>, duration: numb
 
 export function validateRenderExecution(request: RenderRequest): ValidationIssue[] {
   const issues = unsupportedMusic(request);
-  if (request.plan.schemaVersion !== 6) return issues;
+  if (request.plan.schemaVersion !== 6 && request.plan.schemaVersion !== 7) return issues;
   if ("overlays" in request.plan) {
     issues.push(issue(
       "operation_unsupported",
@@ -566,7 +614,7 @@ function validateV5Presentation(value: Record<string, unknown>, issues: Validati
   }
 
   const presentation = value.presentation;
-  const isV6 = value.schemaVersion === 6;
+  const isV6 = value.schemaVersion === 6 || value.schemaVersion === 7;
   const allowedProperties = isV6
     ? ["palette", "captions", "transition", "zoom", "fontPreset"]
     : ["palette", "captions", "transition", "zoom"];
@@ -652,8 +700,8 @@ export function validateRenderRequest(value: unknown): ValidationIssue[] {
   }
   validatePlan(value.plan, issues);
   if (isRecord(value.plan)) {
-    if ((value.schemaVersion === 2) !== [3, 4, 5, 6].includes(Number(value.plan.schemaVersion))) {
-      issues.push(issue("contract_version_mismatch", "plan.schemaVersion", "RenderRequest V2 requires Edit Plan V3 through V6; legacy plans require RenderRequest V1."));
+    if ((value.schemaVersion === 2) !== [3, 4, 5, 6, 7].includes(Number(value.plan.schemaVersion))) {
+      issues.push(issue("contract_version_mismatch", "plan.schemaVersion", "RenderRequest V2 requires Edit Plan V3 through V7; legacy plans require RenderRequest V1."));
     }
     if (value.plan.jobId !== value.jobId) {
       issues.push(issue("plan_job_id_mismatch", "plan.jobId", "Plan jobId must match the render request jobId."));

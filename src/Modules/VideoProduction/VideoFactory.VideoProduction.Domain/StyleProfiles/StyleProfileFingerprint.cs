@@ -41,6 +41,8 @@ internal static class StyleProfileFingerprint
                 writer.WriteString("editingRecipeHash", profile.EditingRecipe.RecipeHash);
             if (profile.ReferenceAnalysis is not null)
                 WriteReferenceAnalysis(writer, profile.ReferenceAnalysis);
+            if (profile.CaptionAppearance is not null)
+                WriteCaptionAppearance(writer, profile.CaptionAppearance);
             writer.WriteEndObject();
         }
 
@@ -79,6 +81,54 @@ internal static class StyleProfileFingerprint
         writer.WriteString("status", analysis.Captions.Status.ToString());
         writer.WriteString("reason", analysis.Captions.Reason.ToString());
         writer.WriteEndObject();
+        writer.WriteEndObject();
+    }
+
+    private static void WriteCaptionAppearance(Utf8JsonWriter writer, CaptionAppearance appearance)
+    {
+        CaptionRecipe recipe = appearance.Recipe;
+        writer.WritePropertyName("captionAppearance");
+        writer.WriteStartObject();
+        WriteDecimal(writer, "left", recipe.LeftFraction);
+        WriteDecimal(writer, "top", recipe.TopFraction);
+        WriteDecimal(writer, "width", recipe.WidthFraction);
+        WriteDecimal(writer, "height", recipe.HeightFraction);
+        WriteDecimal(writer, "fontSize", recipe.FontSizeHeightFraction);
+        writer.WriteString("weight", recipe.Weight.ToString());
+        writer.WriteString("foreground", recipe.ForegroundRgb);
+        writer.WriteString("background", recipe.BackgroundRgb);
+        WriteDecimal(writer, "backgroundOpacity", recipe.BackgroundOpacityFraction);
+        writer.WriteString("border", recipe.Border.ToString());
+        writer.WriteString("casing", recipe.Casing.ToString());
+        writer.WriteString("animation", recipe.Animation.ToString());
+        writer.WriteNumber("maximumLines", recipe.MaximumLines);
+        writer.WriteString("fontPreset", appearance.FontPreset.ToString());
+        writer.WriteString("highlight", appearance.Highlight.ToString());
+        writer.WriteString("highlightRgb", appearance.HighlightRgb);
+        WriteDecimal(writer, "borderWidth", appearance.BorderWidthHeightFraction);
+        WriteDecimal(writer, "confidence", appearance.ConfidenceFraction);
+        writer.WriteBoolean("fontIsApproximate", appearance.FontIsApproximate);
+        if (appearance.OwnerApproval is { } approval)
+        {
+            writer.WriteStartObject("ownerApproval");
+            writer.WriteString("previewSha256", approval.PreviewSha256);
+            writer.WriteString("approvedAt", approval.ApprovedAt.ToString("O", CultureInfo.InvariantCulture));
+            writer.WriteEndObject();
+        }
+        if (appearance.Italic) writer.WriteBoolean("italic", true);
+        if (!appearance.Placements.IsDefaultOrEmpty)
+        {
+            writer.WriteStartArray("placements");
+            foreach (CaptionPlacementInterval placement in appearance.Placements)
+            {
+                writer.WriteStartObject();
+                WriteDecimal(writer, "start", placement.StartFraction); WriteDecimal(writer, "end", placement.EndFraction);
+                WriteDecimal(writer, "left", placement.LeftFraction); WriteDecimal(writer, "top", placement.TopFraction);
+                WriteDecimal(writer, "width", placement.WidthFraction); WriteDecimal(writer, "height", placement.HeightFraction);
+                writer.WriteEndObject();
+            }
+            writer.WriteEndArray();
+        }
         writer.WriteEndObject();
     }
 

@@ -1,33 +1,33 @@
 import React from "react";
 import { AbsoluteFill, Audio, cancelRender, continueRender, delayRender, Freeze, interpolate, OffthreadVideo, Sequence, useCurrentFrame, useVideoConfig } from "remotion";
-import { loadInterFonts } from "../fonts.js";
-import type { Caption, EditPlan, EditPlanV2, EditPlanV3, EditPlanV4, EditPlanV5, EditPlanV6, OutputRange, RenderRequest, SourceMapping, SourceTimeRange } from "../contracts.js";
-import { captionPresentation, captionTokenPresentation, fontFamilyForPreset, motionAtFrame, paletteTokens, presentationZoomScale, transitionPresentation, transitionPresentationV6 } from "./presentation.js";
+import { loadCaptionFonts } from "../fonts.js";
+import type { Caption, EditPlan, EditPlanV2, EditPlanV3, EditPlanV4, EditPlanV5, EditPlanV6, EditPlanV7, OutputRange, RenderRequest, SourceMapping, SourceTimeRange } from "../contracts.js";
+import { captionAppearancePresentation, captionPresentation, captionTokenPresentation, fontFamilyForPreset, motionAtFrame, paletteTokens, presentationZoomScale, transitionPresentation, transitionPresentationV6 } from "./presentation.js";
 
 // Node imports the composition for CLI discovery too; only the browser loads fonts.
 if (typeof document !== "undefined") {
-  const handle = delayRender("Loading local Inter fonts");
-  loadInterFonts(document, FontFace)
+  const handle = delayRender("Loading local caption fonts");
+  loadCaptionFonts(document, FontFace)
     .then(() => continueRender(handle))
     .catch((error: unknown) => cancelRender(error));
 }
 
 type V1Clip = EditPlan["video"]["clips"][number];
 type V2Clip = EditPlanV2["video"]["clips"][number];
-type ModernPlan = EditPlanV2 | EditPlanV3 | EditPlanV4 | EditPlanV5 | EditPlanV6;
+type ModernPlan = EditPlanV2 | EditPlanV3 | EditPlanV4 | EditPlanV5 | EditPlanV6 | EditPlanV7;
 type V2CaptionWord = EditPlanV2["captions"]["words"][number];
 type V2CaptionGroup = NonNullable<EditPlanV2["captions"]["groups"]>[number];
 
 function isModern(plan: EditPlan | ModernPlan): plan is ModernPlan {
-  return plan.schemaVersion === 2 || plan.schemaVersion === 3 || plan.schemaVersion === 4 || plan.schemaVersion === 5 || plan.schemaVersion === 6;
+  return plan.schemaVersion !== 1;
 }
 
-function isV5(plan: EditPlan | ModernPlan): plan is EditPlanV5 | EditPlanV6 {
-  return plan.schemaVersion === 5 || plan.schemaVersion === 6;
+function isV5(plan: EditPlan | ModernPlan): plan is EditPlanV5 | EditPlanV6 | EditPlanV7 {
+  return plan.schemaVersion === 5 || plan.schemaVersion === 6 || plan.schemaVersion === 7;
 }
 
-function isV6(plan: EditPlan | ModernPlan): plan is EditPlanV6 {
-  return plan.schemaVersion === 6;
+function isV6(plan: EditPlan | ModernPlan): plan is EditPlanV6 | EditPlanV7 {
+  return plan.schemaVersion === 6 || plan.schemaVersion === 7;
 }
 
 function isCaptionGroup(caption: Caption | V2CaptionWord | V2CaptionGroup): caption is V2CaptionGroup {
@@ -110,7 +110,7 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
   const frame = useCurrentFrame();
   const { width, height, fps } = useVideoConfig();
   const clip = plan.video.clips.find((item) => frame >= item.output.startFrame && frame < item.output.endFrame) as V1Clip | V2Clip | undefined;
-  const request = { plan, assets, schemaVersion: plan.schemaVersion === 3 || plan.schemaVersion === 4 || plan.schemaVersion === 5 || plan.schemaVersion === 6 ? 2 : 1 } as RenderRequest;
+  const request = { plan, assets, schemaVersion: plan.schemaVersion >= 3 ? 2 : 1 } as RenderRequest;
   const source = clip ? clipAsset(clip, request) : undefined;
   const audio = request.schemaVersion === 1 ? request.assets.find((asset) => asset.id === "__audio_master")?.path : undefined;
   const music = isModern(plan) && plan.audio.musicAssetId && request.schemaVersion === 1
@@ -122,6 +122,8 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
   const caption = captionItems
     .find((item) => frame >= item.output.startFrame && frame < item.output.endFrame);
   const captionGroup = caption && isCaptionGroup(caption) ? caption : undefined;
+  const captionAppearance = plan.schemaVersion === 7 ? plan.captionAppearance : undefined;
+  const captionAnimation = captionAppearance?.recipe.animation ?? (captionGroup?.animation === "fade" ? "Fade" : "None");
   const textHighlight = isModern(plan) ? activeEffect(plan, "textHighlight", frame) : undefined;
   const transition = isModern(plan) && !isV5(plan) ? activeEffect(plan, "visualTransition", frame) : undefined;
   const lightTheme = !isModern(plan) && plan.templateProps.theme === "light";
@@ -152,6 +154,8 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
   const v6CaptionToken = isV6(plan)
     ? plan.styleExecution.captionTokens.find((item) => frame >= item.output.startFrame && frame < item.output.endFrame)
     : undefined;
+  const appearanceStyle = captionAppearance
+    ? captionAppearancePresentation(captionAppearance, width, height, frame / plan.output.durationFrames) : undefined;
 
   return (
     <AbsoluteFill style={{
@@ -253,22 +257,38 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
             display: "-webkit-box",
             WebkitBoxOrient: "vertical",
             WebkitLineClamp: captionGroup?.maxLines ?? 2,
-            opacity: captionGroup?.animation === "fade"
+            opacity: captionAnimation === "Fade"
               ? captionOpacity(frame, caption.output)
               : 1,
             ...v5CaptionStyle,
             ...(v6CaptionToken ? captionTokenPresentation(v6CaptionToken, width, height) : {}),
+            ...appearanceStyle,
+            ...(captionAppearance ? {display: "flex", alignItems: "center", justifyContent: "center", backgroundColor: "transparent"} : {}),
           }}>
+            <div style={captionAppearance ? {
+              display: "-webkit-box", WebkitBoxOrient: "vertical", WebkitLineClamp: captionAppearance.recipe.maximumLines,
+              width: "fit-content", maxWidth: "100%", maxHeight: "100%", overflow: "hidden", boxSizing: "border-box",
+              backgroundColor: appearanceStyle?.backgroundColor,
+              padding: captionAppearance.recipe.backgroundOpacityFraction > 0 ? captionAppearance.recipe.fontSizeHeightFraction * height * 0.15 : 0,
+            } : {display: "contents"}}>
             {captionGroup
               ? captionGroup.words.map((word, index) => (
                 <React.Fragment key={`${word.output.startFrame}-${index}`}>
                   {index > 0 ? " " : null}
-                  <span style={{ color: textHighlight && captionGroup.highlight === "activeWord" && frame >= word.output.startFrame && frame < word.output.endFrame ? presentationColors?.accent ?? "#ffe45c" : foreground }}>
+                  <span style={{
+                    visibility: captionAnimation === "WordByWord" && frame < word.output.startFrame ? "hidden" : "visible",
+                    color: captionAppearance
+                      ? captionAppearance.highlight === "ActiveWord" && frame >= word.output.startFrame && frame < word.output.endFrame
+                        ? captionAppearance.highlightRgb : captionAppearance.recipe.foregroundRgb
+                      : textHighlight && captionGroup.highlight === "activeWord" && frame >= word.output.startFrame && frame < word.output.endFrame
+                        ? presentationColors?.accent ?? "#ffe45c" : foreground,
+                  }}>
                     {word.text}
                   </span>
                 </React.Fragment>
               ))
               : caption.text}
+            </div>
           </div>
         </Sequence>
       ) : null}
@@ -279,6 +299,11 @@ export const DynamicComposition: React.FC<RenderRequest> = ({ plan, assets }) =>
 function captionOpacity(frame: number, output: OutputRange): number {
   const fadeFrames = Math.min(3, Math.floor((output.endFrame - output.startFrame) / 2));
   if (fadeFrames === 0) return 1;
+  // Two fades may meet at one peak; Remotion rejects duplicate interpolation points.
+  if (output.startFrame + fadeFrames === output.endFrame - fadeFrames) {
+    return interpolate(frame, [output.startFrame, output.startFrame + fadeFrames, output.endFrame], [0, 1, 0],
+      { extrapolateLeft: "clamp", extrapolateRight: "clamp" });
+  }
   return interpolate(
     frame,
     [output.startFrame, output.startFrame + fadeFrames, output.endFrame - fadeFrames, output.endFrame],

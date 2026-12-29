@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import {readFile} from "node:fs/promises";
+import {resolve} from "node:path";
+import type {CaptionAppearance} from "../src/contracts.js";
 import {
   captionPresentation,
+  captionAppearancePresentation,
   captionTokenPresentation,
   fontFamilyForPreset,
   motionAtFrame,
@@ -10,6 +14,37 @@ import {
   transitionPresentation,
   transitionPresentationV6,
 } from "../src/templates/presentation.js";
+
+test("maps V7 measured caption appearance instead of the default preset", async () => {
+  const appearance = JSON.parse(await readFile(resolve("../contracts/fixtures/caption-appearance.v1.valid.json"), "utf8")) as CaptionAppearance;
+  const style = captionAppearancePresentation(appearance, 1080, 1920);
+  assert.equal(style.left, 108);
+  assert.equal(style.top, 1248);
+  assert.equal(style.width, 864);
+  assert.equal(style.height, 288);
+  assert.equal(style.fontSize, 76.8);
+  assert.equal(style.fontFamily, "Montserrat");
+  assert.equal(style.fontWeight, 700);
+  assert.equal(style.textTransform, "uppercase");
+  assert.equal(style.backgroundColor, "rgba(0,0,0,0)");
+  assert.equal(style.WebkitTextStroke, "1.92px #000000");
+  assert.equal(style.WebkitLineClamp, 1);
+});
+
+test("maps italic serif captions to the opening and body bands", async () => {
+  const appearance = JSON.parse(await readFile(resolve("../contracts/fixtures/caption-appearance.v1.valid.json"), "utf8")) as CaptionAppearance;
+  appearance.fontPreset = "PTSerif";
+  appearance.italic = true;
+  appearance.placements = [
+    {startFraction: 0, endFraction: 0.2, leftFraction: 0.1, topFraction: 0.1, widthFraction: 0.8, heightFraction: 0.2},
+    {startFraction: 0.2, endFraction: 1, leftFraction: 0.1, topFraction: 0.7, widthFraction: 0.8, heightFraction: 0.2},
+  ];
+  assert.equal(captionAppearancePresentation(appearance, 1080, 1920, 0.1).top, 192);
+  const later = captionAppearancePresentation(appearance, 1080, 1920, 0.8);
+  assert.equal(later.top, 1344);
+  assert.equal(later.fontFamily, "PT Serif");
+  assert.equal(later.fontStyle, "italic");
+});
 
 test("maps the closed V6 font preset to the bundled family", () => {
   assert.equal(fontFamilyForPreset("Inter"), "Inter");

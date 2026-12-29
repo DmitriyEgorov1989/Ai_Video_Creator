@@ -101,6 +101,16 @@ public sealed class EditPlanPlanner
             return new PlanningResult.Existing(approved);
         }
 
+        if (request.Analysis.SchemaVersion == 4 && request.MultiSourceAnalysis is null
+            && request.Settings.TargetDurationSeconds is int exactSeconds)
+        {
+            long retainedFrames = request.Analysis.AllowedSegments.Where(segment => segment.IsApproved)
+                .Sum(segment => segment.Mapping.Master.DurationMicroseconds) * 30L / 1_000_000L;
+            if (retainedFrames != exactSeconds * 30L)
+                return new PlanningResult.Rejected("planning.source_duration_conflict",
+                    "The requested exact duration conflicts with preserving source speech and action. Use automatic duration.");
+        }
+
         EditPlanRevision? parentApproved = await revisionStore.FindParentApprovedAsync(
             request.JobId,
             request.VariantId,
@@ -119,7 +129,7 @@ public sealed class EditPlanPlanner
                 StyleProfile: request.StyleProfile),
             new EditingSkillConfiguration(
             [
-                new("multi-clip-director", true),
+                new("multi-clip-director", request.Analysis.SchemaVersion != 4 || request.MultiSourceAnalysis is not null),
                 new("semantic-story", true),
                 new("hook-builder", true),
                 new("smart-cut", true),
@@ -138,7 +148,10 @@ public sealed class EditPlanPlanner
                 : PinnedStyleProfileProjection.Create(
                     request.StyleProfile,
                     request.Settings.CaptionsEnabled,
-                    style)
+                    style),
+            CaptionAppearance = request.StyleProfile?.CaptionAppearance is { } appearance
+                && (appearance.OwnerApproval is not null || appearance.ConfidenceFraction >= StyleProfileProjection.MinimumConfidenceFraction)
+                ? appearance : null
         };
         EditPlanAudit audit = EditPlanAudit.FromEvaluation(editingEvaluation);
         ProviderPlanningRequest providerRequest = CreateProviderRequest(request, editingEvaluation);
@@ -324,11 +337,12 @@ public sealed class EditPlanPlanner
             {
                 AnalysisResult effectiveAnalysis = ApplyEditingEvaluation(request.Analysis, editingEvaluation);
                 EditPlan plan = CreatePlan(request, response, effectiveAnalysis, editingEvaluation);
-                if (request.StyleProfile?.SchemaVersion == StyleProfile.CurrentSchemaVersion)
+                if (request.StyleProfile?.ReferenceAnalysis is not null)
                 {
                     presentation = presentation with
                     {
-                        StyleExecution = StyleProfileV3Projection.Create(request.StyleProfile, plan)
+                        StyleExecution = StyleProfileV3Projection.Create(request.StyleProfile, plan,
+                            request.Analysis.SchemaVersion == 4 && request.MultiSourceAnalysis is null)
                     };
                 }
                 plan = plan with
@@ -524,7 +538,8 @@ public sealed class EditPlanPlanner
         MultiClipDecision? multiClip = editingEvaluation.Decisions
             .OfType<MultiClipDecision>()
             .FirstOrDefault(decision => decision.Status == EditingDecisionStatus.Applied);
-        HashSet<SegmentId>? selectedSegments = multiClip?.Selections
+        bool chronological = request.Analysis.SchemaVersion == 4 && request.MultiSourceAnalysis is null;
+        HashSet<SegmentId>? selectedSegments = chronological ? null : multiClip?.Selections
             .Select(selection => selection.SegmentId)
             .ToHashSet();
         return new(
@@ -532,7 +547,8 @@ public sealed class EditPlanPlanner
             request.Settings.Tempo,
             request.Settings.TargetDurationSeconds
                 ?? (int)Math.Round(
-                    new ReelsProfileCatalog().SelectSemanticDurationMicroseconds(effectiveAnalysis) / 1_000_000m,
+                    (chronological ? effectiveAnalysis.AllowedSegments.Where(segment => segment.IsApproved).Sum(segment => segment.Mapping.Master.DurationMicroseconds)
+                        : new ReelsProfileCatalog().SelectSemanticDurationMicroseconds(effectiveAnalysis)) / 1_000_000m,
                     MidpointRounding.AwayFromZero),
             request.Settings.CaptionsEnabled,
             effectiveAnalysis.AllowedSegments
@@ -608,7 +624,8 @@ public sealed class EditPlanPlanner
             .SelectMany(decision => decision.Selections)
             .Select(selection => selection.SegmentId)
             .ToImmutableArray();
-        if (requiredSegments.Any(required => response.VideoClips.All(clip => clip.SegmentId != required)))
+        bool chronological = analysis.SchemaVersion == 4 && request.MultiSourceAnalysis is null;
+        if (!chronological && requiredSegments.Any(required => response.VideoClips.All(clip => clip.SegmentId != required)))
         {
             throw new PlanConstructionException(
                 "planning.required_segment_missing",
@@ -616,7 +633,14 @@ public sealed class EditPlanPlanner
         }
         List<VideoClip> clips = [];
         int outputCursor = 0;
-        foreach (ProviderVideoClip providerClip in response.VideoClips)
+        if (response.VideoClips.Any(clip => !segments.ContainsKey(clip.SegmentId)))
+            throw new PlanConstructionException("planning.segment_unknown", "Provider referred to an unknown segment.");
+        IEnumerable<ProviderVideoClip> orderedClips = chronological
+            ? segments.Values.OrderBy(segment => segment.Mapping.Original.StartMicroseconds).Select(segment => new ProviderVideoClip(
+                segment.Id, new OutputRange(0, Math.Max(1, TimelineMath.ToNearestFrameCount(segment.Mapping.Master.DurationMicroseconds, new FrameRate(30, 1)))),
+                response.VideoClips.FirstOrDefault(clip => clip.SegmentId == segment.Id)?.Crop ?? CropPreset.CenterCrop))
+            : response.VideoClips;
+        foreach (ProviderVideoClip providerClip in orderedClips)
         {
             if (!segments.TryGetValue(providerClip.SegmentId, out AllowedSegment? segment))
             {
@@ -625,6 +649,8 @@ public sealed class EditPlanPlanner
                     $"Provider referred to unknown segment '{providerClip.SegmentId}'.");
             }
 
+            if (chronological && !pacingOutputs.ContainsKey(segment.Id))
+                throw new PlanConstructionException("planning.source_timeline_missing", "The retained segment has no chronological pacing interval.");
             OutputRange selectedOutput = pacingOutputs.TryGetValue(segment.Id, out OutputRange pacedOutput)
                 ? pacedOutput
                 : providerClip.Output;
@@ -658,9 +684,10 @@ public sealed class EditPlanPlanner
             }
         }
 
-        ImmutableArray<Caption> captions = response.Captions
-            .Select(caption => new Caption(caption.Text, caption.Output))
-            .ToImmutableArray();
+        ImmutableArray<Caption> captions = chronological
+            ? editingEvaluation.Decisions.OfType<CaptionDirectorDecision>().SelectMany(decision => decision.Groups)
+                .SelectMany(group => group.Words).Select(word => new Caption(word.Text, word.Output)).ToImmutableArray()
+            : response.Captions.Select(caption => new Caption(caption.Text, caption.Output)).ToImmutableArray();
         if (!request.Settings.CaptionsEnabled && !captions.IsEmpty)
         {
             throw new PlanConstructionException(

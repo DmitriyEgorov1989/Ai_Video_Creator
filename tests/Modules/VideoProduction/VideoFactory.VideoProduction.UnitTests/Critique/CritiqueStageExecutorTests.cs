@@ -18,6 +18,39 @@ namespace VideoFactory.VideoProduction.UnitTests.Critique;
 
 public sealed class CritiqueStageExecutorTests
 {
+    [Theory]
+    [InlineData(true, 60, true)]
+    [InlineData(false, 60, false)]
+    [InlineData(true, 120, false)]
+    public async Task OnlySourceMeasuredStillnessIsAcceptedWithoutRemount(bool sourceWasStatic, int observedEndFrame, bool accepted)
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"source-static-critic-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(Path.Combine(root, "data"));
+        try
+        {
+            var fixture = ValidPlanFixture.Create();
+            var revision = new EditPlanRevision(fixture.Plan.RevisionId, fixture.Plan.JobId, fixture.Plan.VariantId,
+                "plan-hash", fixture.Plan, 0m, null, CreateAudit());
+            await File.WriteAllBytesAsync(Path.Combine(root, "data", "render.mp4"), [1, 2, 3]);
+            var analysis = AnalysisContractAdapter.ToMultiSource(fixture.Analysis with
+                { SchemaVersion = 4, StaticIntervals = sourceWasStatic ? [new MasterRange(0, 3_000_000)] : [] });
+            var plans = new FakePlanStore(revision);
+            var executor = new CritiqueStageExecutor(plans, new FakeArtifactStore(CreateRender(revision, fixture.Plan.JobId, "data/render.mp4")),
+                new FrozenObserver(observedEndFrame), root, maxRemounts: 0, analysisSource: new FakeAnalysisSource(analysis));
+            var result = await executor.ExecuteAsync(CreateJob(fixture, revision.RevisionId), CancellationToken.None);
+            Assert.Equal(accepted ? StageExecutionKind.Completed : StageExecutionKind.Permanent, result.Kind);
+            Assert.Equal(0, plans.SaveCalls);
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    private sealed class FrozenObserver(int endFrame) : IRenderedMediaObserver
+    {
+        public Task<RenderedMediaObservationResult> ObserveAsync(RenderedMediaObservationRequest request, CancellationToken token) =>
+            Task.FromResult<RenderedMediaObservationResult>(new RenderedMediaObservationResult.Succeeded(
+                new RenderedMediaObservation([]) { FrozenIntervals = [new OutputRange(0, endFrame)] }));
+    }
+
     [Fact]
     public async Task RenderWithoutObjectiveDefectsAdvancesToVerification()
     {

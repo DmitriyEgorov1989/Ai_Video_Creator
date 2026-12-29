@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using VideoFactory.VideoProduction.Domain.StyleProfiles;
 
 namespace VideoFactory.VideoProduction.Domain.Validation;
 
@@ -26,7 +28,7 @@ public static class EditPlanContractDispatcher
         "visual-director", "smart-reframe", "audio-director"
     };
 
-    /// <summary>Проверяет JSON-документ V1, V2, V3, V4, V5 или V6.</summary>
+    /// <summary>Проверяет JSON-документ V1–V7.</summary>
     /// <param name="document">JSON-документ монтажного плана; не может быть <see langword="null"/>.</param>
     /// <returns>Результат dispatch с диагностикой ошибок.</returns>
     public static EditPlanContractDispatch Dispatch(JsonElement document)
@@ -51,6 +53,7 @@ public static class EditPlanContractDispatcher
             4 => ValidateV4(document),
             5 => ValidateV5(document),
             6 => ValidateV6(document),
+            7 => ValidateV7(document),
             _ => new(schemaVersion, EditPlanContractStatus.UnsupportedVersion,
                 [new ValidationIssue("plan.schema_version_unsupported", "schemaVersion", "Unsupported edit plan schema version.")])
         };
@@ -488,6 +491,24 @@ public static class EditPlanContractDispatcher
         return new(6, issues.Count == 0 ? EditPlanContractStatus.Accepted : EditPlanContractStatus.Invalid, issues);
     }
 
+    private static EditPlanContractDispatch ValidateV7(JsonElement document)
+    {
+        List<ValidationIssue> issues = [.. ValidateV6(document).Issues];
+        try
+        {
+            if (!document.TryGetProperty("captionAppearance", out JsonElement appearance)
+                || appearance.ValueKind != JsonValueKind.Object
+                || appearance.Deserialize<CaptionAppearance>(new JsonSerializerOptions(JsonSerializerDefaults.Web)
+                { UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow, RespectRequiredConstructorParameters = true }) is null)
+                issues.Add(new("caption_appearance.invalid", "captionAppearance", "V7 requires bounded caption appearance."));
+        }
+        catch (Exception exception) when (exception is JsonException or ArgumentException)
+        {
+            issues.Add(new("caption_appearance.invalid", "captionAppearance", "Caption appearance is invalid."));
+        }
+        return new(7, issues.Count == 0 ? EditPlanContractStatus.Accepted : EditPlanContractStatus.Invalid, issues);
+    }
+
     private static void ValidateMotionKeyframes(
         JsonElement shot,
         int shotStart,
@@ -705,7 +726,7 @@ public static class EditPlanContractDispatcher
 
         if (!HasKnownString(presentation, "palette", "Neutral", "Warm", "Cool", "Vibrant", "Muted"))
             issues.Add(new ValidationIssue("style_profile.palette_invalid", "presentation.palette", "Presentation palette is invalid."));
-        if (document.GetProperty("schemaVersion").GetInt32() == 6
+        if (document.GetProperty("schemaVersion").GetInt32() >= 6
             && !HasKnownString(presentation, "fontPreset", "Inter"))
             issues.Add(new ValidationIssue("style_profile.font_preset_invalid", "presentation.fontPreset", "V6 requires a bundled font preset."));
         if (!presentation.TryGetProperty("captions", out JsonElement captions)

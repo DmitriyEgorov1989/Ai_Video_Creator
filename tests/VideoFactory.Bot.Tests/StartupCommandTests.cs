@@ -8,6 +8,74 @@ namespace VideoFactory.Bot.Tests;
 
 public sealed class StartupCommandTests
 {
+    [Fact]
+    public async Task ProfileApprovalRejectsMissingDuplicateAndUnknownArguments()
+    {
+        string[] required = ["style-profile-approve", $"--revision={Guid.NewGuid()}", $"--session={Guid.NewGuid()}",
+            "--appearance=appearance.json", "--preview=preview.mp4"];
+        Assert.Equal(2, await VideoFactoryHost.RunAsync(["style-profile-approve"]));
+        Assert.Equal(2, await VideoFactoryHost.RunAsync([.. required, "--appearance=duplicate.json"]));
+        Assert.Equal(2, await VideoFactoryHost.RunAsync([.. required, "--force"]));
+        Assert.Equal(2, await VideoFactoryHost.RunAsync([.. required, "--session=invalid"]));
+    }
+
+    [Theory]
+    [InlineData("style-profile-refresh")]
+    [InlineData("style-profile-approve")]
+    public async Task ProfileRefreshRequiresExistingStorageWithoutStartingTelegram(string command)
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"profile-refresh-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            string[] approval = command == "style-profile-approve" ? ["--appearance=appearance.json", "--preview=preview.mp4"] : [];
+            int code = await VideoFactoryHost.RunAsync([command, $"--revision={Guid.NewGuid()}",
+                $"--session={Guid.NewGuid()}", .. approval, $"--Paths:WorkspaceRoot={root}", "--Storage:DataRoot=data"]);
+            Assert.Equal(1, code);
+            Assert.False(Directory.Exists(Path.Combine(root, "data")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData("render-resume")]
+    [InlineData("critique-resume")]
+    public async Task RenderResumeRequiresExistingStorageWithoutStartingTelegram(string command)
+    {
+        string root = Path.Combine(Path.GetTempPath(), $"render-resume-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            int code = await VideoFactoryHost.RunAsync([command, $"--job={Guid.NewGuid()}",
+                $"--failed-attempt={Guid.NewGuid()}", $"--Paths:WorkspaceRoot={root}", "--Storage:DataRoot=data"]);
+            Assert.Equal(1, code);
+            Assert.False(Directory.Exists(Path.Combine(root, "data")));
+        }
+        finally { Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData("render-resume")]
+    [InlineData("critique-resume")]
+    public async Task RenderResumeRejectsMissingInvalidDuplicateAndUnknownArguments(string command)
+    {
+        string job = $"--job={Guid.NewGuid()}";
+        string attempt = $"--failed-attempt={Guid.NewGuid()}";
+        string[][] cases =
+        [
+            [command],
+            [command, job],
+            [command, "--job=invalid", attempt],
+            [command, job, "--failed-attempt=invalid"],
+            [command, job, "--failed-attempt=00000000000000000000000000000000"],
+            [command, job, job, attempt],
+            [command, job, attempt, attempt],
+            [command, job, attempt, "--force"]
+        ];
+        foreach (string[] arguments in cases)
+            Assert.Equal(2, await VideoFactoryHost.RunAsync(arguments));
+    }
+
     [Theory]
     [InlineData("--job=not-a-guid")]
     [InlineData("--job=00000000000000000000000000000000")]

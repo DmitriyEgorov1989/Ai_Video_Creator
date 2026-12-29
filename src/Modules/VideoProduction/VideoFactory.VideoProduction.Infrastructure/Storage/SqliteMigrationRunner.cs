@@ -359,6 +359,27 @@ public sealed class SqliteMigrationRunner
                 cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
         }
 
+        if (!await IsAppliedAsync(connection, transaction, 25, cancellationToken))
+        {
+            if (await TableExistsAsync(connection, transaction, "style_profile_revisions", cancellationToken))
+                await ExecuteAsync(connection, transaction,
+                    StyleProfileV3SchemaSql.Replace("schema_version IN (1, 2, 3)", "schema_version IN (1, 2, 3, 4)", StringComparison.Ordinal),
+                    cancellationToken);
+            if (await TableExistsAsync(connection, transaction, "style_profile_intake_sessions", cancellationToken))
+                await ExecuteAsync(connection, transaction,
+                    "ALTER TABLE style_profile_intake_sessions ADD COLUMN base_revision_id TEXT NULL REFERENCES style_profile_revisions(revision_id);",
+                    cancellationToken);
+            await using SqliteCommand integrity = connection.CreateCommand();
+            integrity.Transaction = transaction;
+            integrity.CommandText = "PRAGMA foreign_key_check;";
+            await using (SqliteDataReader reader = await integrity.ExecuteReaderAsync(cancellationToken))
+                if (await reader.ReadAsync(cancellationToken))
+                    throw new InvalidOperationException("Style Profile V4 migration failed foreign key validation.");
+            await ExecuteAsync(connection, transaction,
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (25, $appliedAt);",
+                cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
         await transaction.CommitAsync(cancellationToken);
         await ExecuteAsync(connection, transaction: null, "PRAGMA foreign_keys = ON;", cancellationToken);
     }

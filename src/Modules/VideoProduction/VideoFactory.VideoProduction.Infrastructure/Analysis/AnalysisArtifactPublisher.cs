@@ -66,7 +66,7 @@ public sealed class AnalysisArtifactPublisher : IAnalysisArtifactPublisher
                     analysis.RevisionId
                 }),
                 analysis.MasterAssetId,
-                analysis.SchemaVersion >= 2 || !analysis.Features.Segments.IsEmpty
+                analysis.SchemaVersion == 4 ? "analysis-v4-source-continuity" : analysis.SchemaVersion >= 2 || !analysis.Features.Segments.IsEmpty
                     ? "analysis-v2"
                     : "analysis-v1",
                 jobId),

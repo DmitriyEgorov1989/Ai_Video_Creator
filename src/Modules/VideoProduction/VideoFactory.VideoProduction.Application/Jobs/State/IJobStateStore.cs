@@ -32,4 +32,19 @@ public interface IJobStateStore
         ProductionStage expectedStage,
         JobProgress nextProgress,
         CancellationToken cancellationToken);
+
+    /// <summary>Атомарно возобновляет Failed/Rendering или Failed/Critique для ожидаемых Variant, плана и последней попытки этапа.</summary>
+    /// <param name="jobId">Идентификатор Job.</param>
+    /// <param name="variantId">Ожидаемый активный Variant.</param>
+    /// <param name="revisionId">Ожидаемая утверждённая ревизия.</param>
+    /// <param name="failedAttemptId">Последняя завершённая неудачная попытка выбранного этапа.</param>
+    /// <param name="nextProgress">Проверенное доменом Running/Rendering или Running/Critique; не <see langword="null"/>.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>Применённый переход, конфликт или отсутствие Job; реализация по умолчанию не изменяет состояние.</returns>
+    async Task<JobStateTransitionResult> TryResumeRenderingAsync(JobId jobId, VariantId variantId,
+        RevisionId revisionId, Guid failedAttemptId, JobProgress nextProgress, CancellationToken cancellationToken)
+    {
+        JobCreationRecord? current = await GetAsync(jobId, cancellationToken);
+        return current is null ? new JobStateTransitionResult.NotFound() : new JobStateTransitionResult.Conflict(current);
+    }
 }

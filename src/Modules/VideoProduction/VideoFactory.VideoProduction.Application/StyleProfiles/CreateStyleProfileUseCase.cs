@@ -18,7 +18,11 @@ public sealed record StyleProfileReference(
     ArtifactId ReferenceArtifactId,
     StyleReferenceAnalysisRequest LocalAnalysisRequest,
     decimal CostLimitUsd,
-    decimal ConfidenceThresholdFraction);
+    decimal ConfidenceThresholdFraction)
+{
+    /// <summary>Базовый профиль для новой ревизии или <see langword="null"/> при создании нового шаблона.</summary>
+    public StyleProfile? BaseProfile { get; init; }
+}
 
 /// <summary>Представляет типизированный итог безопасной загрузки опубликованных кадров.</summary>
 public abstract record StyleProfileFrameSourceResult
@@ -268,7 +272,7 @@ public sealed class CreateStyleProfileUseCase
             StyleVisionRequest visionRequest = new(
                 reference.LocalAnalysisRequest.ReferenceSha256,
                 frames.ToImmutableArray(),
-                LocalCv(local));
+                LocalCv(local), checked(structureSuccess.Analysis.Metadata.DurationMilliseconds * 1_000));
 
             StyleVisionAnalyzerResult visionResult = await visionAnalyzer.ExecuteAsync(
                 new StyleVisionAnalyzerRequest(
@@ -291,7 +295,7 @@ public sealed class CreateStyleProfileUseCase
 
             StyleVisionAnalyzerResult.Succeeded vision =
                 (StyleVisionAnalyzerResult.Succeeded)visionResult;
-            StyleProfile profile = Merge(local, vision, structureSuccess);
+            StyleProfile profile = Merge(local, vision, structureSuccess, reference.BaseProfile);
             StyleProfileArtifactPublicationResult artifactResult = await artifactPublisher.PublishAsync(
                 command.SessionId, command.TelegramUserId, profile,
                 reference.ReferenceArtifactId, cancellationToken);
@@ -333,7 +337,8 @@ public sealed class CreateStyleProfileUseCase
     private static StyleProfile Merge(
         StyleReferenceAnalysis local,
         StyleVisionAnalyzerResult.Succeeded vision,
-        ReferenceStyleStructureResult.Succeeded structure)
+        ReferenceStyleStructureResult.Succeeded structure,
+        StyleProfile? baseProfile)
     {
         StyleProfileProvenance cloudProvenance = new(
             vision.Provider,
@@ -352,8 +357,8 @@ public sealed class CreateStyleProfileUseCase
             .ThenBy(item => item.AnalyzerVersion, StringComparer.Ordinal)
             .Select(item => $"{item.AnalyzerId}:{item.AnalyzerVersion}:{item.ReferenceSha256}"));
         StyleVisionAnalysis cloud = vision.Analysis;
-        return new StyleProfile(
-            DeterministicProfileId("profile", identity),
+        StyleProfile structural = new StyleProfile(
+            baseProfile?.Id ?? DeterministicProfileId("profile", identity),
             DeterministicRevisionId("revision", identity),
             local.Pacing,
             local.Speech,
@@ -367,6 +372,9 @@ public sealed class CreateStyleProfileUseCase
             local.Audio,
             provenance,
             structure.Analysis);
+        StyleProfile basis = baseProfile ?? structural;
+        StyleProfile candidate = new(basis, basis.RevisionId, vision.Analysis.CaptionAppearance);
+        return new StyleProfile(basis, DeterministicRevisionId("revision-v4", $"{basis.Id}|{candidate.Fingerprint}"), vision.Analysis.CaptionAppearance);
     }
 
     private static StyleReferenceCvAnalysis? LocalCv(StyleReferenceAnalysis local)

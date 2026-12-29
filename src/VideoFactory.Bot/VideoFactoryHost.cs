@@ -37,6 +37,7 @@ using VideoFactory.VideoProduction.Application.TelegramIntake;
 using VideoFactory.VideoProduction.Application.Acceptance;
 using VideoFactory.VideoProduction.Infrastructure.Acceptance;
 using VideoFactory.VideoProduction.Domain.Identifiers;
+using VideoFactory.VideoProduction.Domain.Jobs;
 using System.Text.Json;
 using Telegram.Bot;
 
@@ -55,6 +56,47 @@ public static class VideoFactoryHost
         bool acceptanceMode = args.Length > 0 && args[0] == "acceptance-evidence";
         bool reconciliationMode = args.Length > 0 && args[0] == "delivery-reconcile";
         bool completionMode = args.Length > 0 && args[0] == "delivery-complete";
+        bool profileApprovalMode = args.Length > 0 && args[0] == "style-profile-approve";
+        bool profileRefreshMode = args.Length > 0 && args[0] == "style-profile-refresh" || profileApprovalMode;
+        string[] appearanceFiles = profileApprovalMode ? args.Skip(1).Where(a => a.StartsWith("--appearance=", StringComparison.Ordinal)).ToArray() : [];
+        string[] previewFiles = profileApprovalMode ? args.Skip(1).Where(a => a.StartsWith("--preview=", StringComparison.Ordinal)).ToArray() : [];
+        if (profileApprovalMode && (appearanceFiles.Length != 1 || previewFiles.Length != 1
+            || string.IsNullOrWhiteSpace(appearanceFiles[0][13..]) || string.IsNullOrWhiteSpace(previewFiles[0][10..])))
+        {
+            Console.Error.WriteLine("Use 'style-profile-approve --revision=<guid> --session=<guid> --appearance=<json> --preview=<mp4>'.");
+            return 2;
+        }
+        string[] refreshRevisions = profileRefreshMode ? args.Skip(1).Where(a => a.StartsWith("--revision=", StringComparison.Ordinal)).ToArray() : [];
+        string[] refreshSessions = profileRefreshMode ? args.Skip(1).Where(a => a.StartsWith("--session=", StringComparison.Ordinal)).ToArray() : [];
+        string? refreshRevision = refreshRevisions.Length == 1 ? refreshRevisions[0][11..] : null;
+        string? refreshSession = refreshSessions.Length == 1 ? refreshSessions[0][10..] : null;
+        if (profileRefreshMode && (!Guid.TryParse(refreshRevision, out Guid refreshRevisionId) || refreshRevisionId == Guid.Empty
+            || !Guid.TryParse(refreshSession, out Guid refreshSessionId) || refreshSessionId == Guid.Empty
+            || args.Skip(1).Any(a => !a.StartsWith("--revision=", StringComparison.Ordinal) && !a.StartsWith("--session=", StringComparison.Ordinal)
+                && !(profileApprovalMode && (a.StartsWith("--appearance=", StringComparison.Ordinal) || a.StartsWith("--preview=", StringComparison.Ordinal)))
+                && !(a.StartsWith("--", StringComparison.Ordinal) && a.Contains(':') && a.Contains('=')))))
+        {
+            Console.Error.WriteLine("Use 'style-profile-refresh --revision=<guid> --session=<guid>' followed by configuration switches.");
+            return 2;
+        }
+        bool critiqueResumeMode = args.Length > 0 && args[0] == "critique-resume";
+        bool renderResumeMode = args.Length > 0 && args[0] == "render-resume" || critiqueResumeMode;
+        string[] renderResumeJobs = renderResumeMode ? args.Skip(1)
+            .Where(argument => argument.StartsWith("--job=", StringComparison.Ordinal)).ToArray() : [];
+        string[] renderResumeAttempts = renderResumeMode ? args.Skip(1)
+            .Where(argument => argument.StartsWith("--failed-attempt=", StringComparison.Ordinal)).ToArray() : [];
+        string? renderResumeJob = renderResumeJobs.Length == 1 ? renderResumeJobs[0][6..] : null;
+        string? renderResumeAttempt = renderResumeAttempts.Length == 1 ? renderResumeAttempts[0][17..] : null;
+        if (renderResumeMode && (renderResumeJobs.Length != 1 || renderResumeAttempts.Length != 1
+            || !Guid.TryParse(renderResumeJob, out Guid resumeJobId) || resumeJobId == Guid.Empty
+            || !Guid.TryParse(renderResumeAttempt, out Guid resumeAttemptId) || resumeAttemptId == Guid.Empty
+            || args.Skip(1).Any(argument => !argument.StartsWith("--job=", StringComparison.Ordinal)
+                && !argument.StartsWith("--failed-attempt=", StringComparison.Ordinal)
+                && !(argument.StartsWith("--", StringComparison.Ordinal) && argument.Contains(':') && argument.Contains('=')))))
+        {
+            Console.Error.WriteLine("Use 'render-resume|critique-resume --job=<guid> --failed-attempt=<guid>' followed by configuration switches.");
+            return 2;
+        }
         string[] completionJobs = completionMode ? args.Skip(1)
             .Where(argument => argument.StartsWith("--job=", StringComparison.Ordinal)).ToArray() : [];
         string? completionJob = completionJobs.Length == 1 ? completionJobs[0][6..] : null;
@@ -125,9 +167,9 @@ public static class VideoFactoryHost
             Console.Error.WriteLine("Use 'cleanup [--apply]' followed by --Section:Key=value configuration switches.");
             return 2;
         }
-        if (!diagnosticMode && !acceptanceMode && !reconciliationMode && !completionMode && (cleanupMode ? args.Skip(1) : args).Any(argument => !argument.StartsWith("-", StringComparison.Ordinal)))
+        if (!diagnosticMode && !acceptanceMode && !reconciliationMode && !completionMode && !renderResumeMode && !profileRefreshMode && (cleanupMode ? args.Skip(1) : args).Any(argument => !argument.StartsWith("-", StringComparison.Ordinal)))
         {
-            Console.Error.WriteLine("Unknown command. Use 'diagnose', 'cleanup [--apply]', 'acceptance-evidence', 'delivery-reconcile', 'delivery-complete' or host configuration switches.");
+            Console.Error.WriteLine("Unknown command. Use 'diagnose', 'cleanup [--apply]', 'acceptance-evidence', 'delivery-reconcile', 'delivery-complete', 'render-resume', 'critique-resume' or host configuration switches.");
             return 2;
         }
 
@@ -137,6 +179,8 @@ public static class VideoFactoryHost
                 && !argument.StartsWith("--output=", StringComparison.Ordinal)).ToArray()
             : reconciliationMode ? args.Skip(1).Where(argument => argument.Contains(':') && argument.Contains('=')).ToArray()
             : completionMode ? args.Skip(1).Where(argument => !argument.StartsWith("--job=", StringComparison.Ordinal)).ToArray()
+            : renderResumeMode ? args.Skip(1).Where(argument => argument.Contains(':') && argument.Contains('=')).ToArray()
+            : profileRefreshMode ? args.Skip(1).Where(argument => argument.Contains(':') && argument.Contains('=')).ToArray()
             : args;
         HostApplicationBuilder builder = Host.CreateApplicationBuilder(hostArgs);
         string? dotEnvPath = DotEnvLoader.Find(builder.Environment.ContentRootPath);
@@ -147,7 +191,7 @@ public static class VideoFactoryHost
         ConfigureLogging(builder);
         builder.Services.AddVideoFactoryConfiguration(
             builder.Configuration,
-            validateOnStart: !diagnosticMode && !cleanupMode && !acceptanceMode && !reconciliationMode && !completionMode);
+            validateOnStart: !diagnosticMode && !cleanupMode && !acceptanceMode && !reconciliationMode && !completionMode && !renderResumeMode && !profileRefreshMode);
         builder.Services.AddSingleton<IJobSignal, InMemoryJobSignal>();
         builder.Services.AddSingleton<IProcessRunner, SystemProcessRunner>();
         builder.Services.AddSingleton<IStorageBudget>(services =>
@@ -689,6 +733,86 @@ public static class VideoFactoryHost
         if (diagnosticMode)
         {
               return await RunDiagnosticsAsync(host.Services, logger, cancellationToken);
+        }
+
+        if (profileRefreshMode)
+        {
+            try
+            {
+                StorageOptions storage = host.Services.GetRequiredService<IOptions<StorageOptions>>().Value;
+                string database = Path.Combine(BuildWorkspaceRoot(host.Services), storage.DataRoot, storage.DatabaseFileName);
+                if (!File.Exists(database)) return 1;
+                long owner = host.Services.GetRequiredService<IOptions<TelegramOptions>>().Value.AllowedUserId;
+                if (profileApprovalMode)
+                {
+                    string appearancePath = appearanceFiles[0][13..];
+                    if (new FileInfo(appearancePath).Length > 65_536) return 2;
+                    await using FileStream appearanceStream = File.OpenRead(appearancePath);
+                    var appearance = await JsonSerializer.DeserializeAsync<VideoFactory.VideoProduction.Domain.StyleProfiles.CaptionAppearance>(
+                        appearanceStream, new JsonSerializerOptions(JsonSerializerDefaults.Web)
+                        { UnmappedMemberHandling = System.Text.Json.Serialization.JsonUnmappedMemberHandling.Disallow }, cancellationToken);
+                    if (appearance is null) return 2;
+                    await using FileStream previewStream = File.OpenRead(previewFiles[0][10..]);
+                    string hash = Convert.ToHexStringLower(await System.Security.Cryptography.SHA256.HashDataAsync(previewStream, cancellationToken));
+                    ApproveCaptionAppearanceUseCase approve = new(host.Services.GetRequiredService<IStyleProfileStore>(),
+                        host.Services.GetRequiredService<IStyleProfileArtifactPublisher>());
+                    var approval = await approve.ExecuteAsync(Guid.Parse(refreshSession!), owner,
+                        new VideoFactory.VideoProduction.Domain.StyleProfiles.StyleProfileRevisionId(Guid.Parse(refreshRevision!)),
+                        appearance, hash, cancellationToken);
+                    logger.LogInformation("Caption approval session={SessionId} status={Status} code={ErrorCode}: {Diagnostic}",
+                        refreshSession, approval.GetType().Name, (approval as PublishStyleProfileRevisionResult.Rejected)?.Code,
+                        (approval as PublishStyleProfileRevisionResult.Rejected)?.Message);
+                    return approval is PublishStyleProfileRevisionResult.Created or PublishStyleProfileRevisionResult.Existing ? 0 : 1;
+                }
+                RequestStyleProfileRevisionUseCase refresh = new(host.Services.GetRequiredService<IStyleProfileStore>());
+                var result = await refresh.ExecuteAsync(Guid.Parse(refreshSession!), owner, owner,
+                    new VideoFactory.VideoProduction.Domain.StyleProfiles.StyleProfileRevisionId(Guid.Parse(refreshRevision!)), cancellationToken);
+                logger.LogInformation("Style revision request session={SessionId} revision={RevisionId} status={Status} code={ErrorCode}",
+                    refreshSession, refreshRevision, result.GetType().Name, (result as StartStyleProfileIntakeResult.Rejected)?.Code);
+                return result is StartStyleProfileIntakeResult.Started or StartStyleProfileIntakeResult.Existing ? 0 : 1;
+            }
+            catch (OptionsValidationException) { return 2; }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
+            {
+                logger.LogError("Style revision input failed: {ErrorType}", exception.GetType().Name);
+                return 2;
+            }
+            catch (Microsoft.Data.Sqlite.SqliteException exception)
+            {
+                logger.LogError("Style revision request failed with SQLite code {Code}", exception.SqliteExtendedErrorCode);
+                return 1;
+            }
+        }
+
+        if (renderResumeMode)
+        {
+            ProductionStage resumeStage = critiqueResumeMode ? ProductionStage.Critique : ProductionStage.Rendering;
+            try
+            {
+                StorageOptions storage = host.Services.GetRequiredService<IOptions<StorageOptions>>().Value;
+                string database = Path.Combine(BuildWorkspaceRoot(host.Services), storage.DataRoot, storage.DatabaseFileName);
+                if (!File.Exists(database))
+                {
+                    logger.LogError("Render resume requires an existing migrated database.");
+                    return 1;
+                }
+                JobId jobId = new(Guid.Parse(renderResumeJob!));
+                ResumeRenderingUseCase resume = new(
+                    host.Services.GetRequiredService<IJobStateStore>(),
+                    host.Services.GetRequiredService<IEditPlanRevisionStore>(),
+                    host.Services.GetRequiredService<IStageAttemptStore>(), resumeStage);
+                RenderResumeResult result = await resume.ExecuteAsync(jobId, Guid.Parse(renderResumeAttempt!), cancellationToken);
+                logger.LogInformation("Stage resume jobId={JobId} stage={Stage} result={Status} code={ErrorCode}: {Diagnostic}",
+                    jobId, resumeStage, result.Status, result.ErrorCode, result.ErrorMessage);
+                return result.Status == RenderResumeStatus.Rejected ? 1 : 0;
+            }
+            catch (OptionsValidationException) { return 2; }
+            catch (Exception exception) when (exception is IOException or UnauthorizedAccessException
+                or Microsoft.Data.Sqlite.SqliteException or JsonException or InvalidOperationException)
+            {
+                logger.LogError("Stage resume jobId={JobId} stage={Stage} failed: {ErrorType}", renderResumeJob, resumeStage, exception.GetType().Name);
+                return 1;
+            }
         }
 
         if (completionMode)

@@ -38,13 +38,26 @@ def transcribe(source, duration_microseconds):
             }
             for segment in segments
         ]
+        aligned_segments = []
         for segment in document:
+            original_words = segment["words"]
             segment["words"] = [
                 word for word in segment["words"]
                 if word["startMicroseconds"] != word["endMicroseconds"]
             ]
-            if not segment["text"] or not segment["words"]:
-                raise ValueError("Speech segment must contain text and word timings.")
+            if (not segment["words"] and original_words and segment["text"]
+                    and 0 <= segment["startMicroseconds"] < segment["endMicroseconds"] <= duration_microseconds
+                    and all(word["text"] and segment["startMicroseconds"] <= word["startMicroseconds"]
+                            == word["endMicroseconds"] <= segment["endMicroseconds"] for word in original_words)):
+                # После удаления нулевых интервалов нет слов для публикации; таймкоды не восстанавливаем.
+                print("whisper.omitted_unaligned_segment: zero-duration word timings", file=sys.stderr)
+                continue
+            if not segment["text"]:
+                raise ValueError("Speech segment text is empty.")
+            if not original_words:
+                raise ValueError("Speech segment has no word timings.")
+            if not segment["words"]:
+                raise ValueError("Zero-duration words cannot be omitted from an invalid segment.")
             segment["startMicroseconds"] = min(
                 segment["startMicroseconds"],
                 min(word["startMicroseconds"] for word in segment["words"]),
@@ -62,7 +75,8 @@ def transcribe(source, duration_microseconds):
                     raise ValueError("Word text cannot be empty.")
                 if not start <= word["startMicroseconds"] < word["endMicroseconds"] <= end:
                     raise ValueError("Word interval is outside its segment or empty.")
-        return document
+            aligned_segments.append(segment)
+        return aligned_segments
 
 
 def main():

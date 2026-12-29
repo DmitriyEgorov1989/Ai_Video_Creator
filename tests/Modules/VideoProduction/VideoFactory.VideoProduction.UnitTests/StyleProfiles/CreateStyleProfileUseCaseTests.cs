@@ -2,6 +2,7 @@ using System.Collections.Immutable;
 using VideoFactory.VideoProduction.Application.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.Identifiers;
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
+using VideoFactory.VideoProduction.UnitTests.Fixtures;
 
 namespace VideoFactory.VideoProduction.UnitTests.StyleProfiles;
 
@@ -9,6 +10,41 @@ public sealed class CreateStyleProfileUseCaseTests
 {
     private static readonly Guid SessionId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
     private const long UserId = 123;
+
+    [Fact]
+    public async Task CaptionRevisionPreservesExistingNonCaptionMeasurements()
+    {
+        List<string> calls = [];
+        StyleProfile basis = StyleProfileFixture.CreateV3();
+        var useCase = CreateUseCase(calls, new RecordingStore(calls),
+            new StyleProfileArtifactPublicationResult.Published(ArtifactId.New()), baseProfile: basis);
+
+        var result = Assert.IsType<CreateStyleProfileResult.Created>(await useCase.ExecuteAsync(new(SessionId, UserId), CancellationToken.None));
+
+        Assert.Equal(basis.Id, result.Revision.Profile.Id);
+        Assert.Equal(basis.Pacing, result.Revision.Profile.Pacing);
+        Assert.Equal(basis.Speech, result.Revision.Profile.Speech);
+        Assert.Equal(basis.Audio, result.Revision.Profile.Audio);
+        Assert.Equal(basis.Visual, result.Revision.Profile.Visual);
+        Assert.Equal(basis.ReferenceAnalysis, result.Revision.Profile.ReferenceAnalysis);
+        Assert.NotEqual(basis.RevisionId, result.Revision.Profile.RevisionId);
+    }
+
+    [Fact]
+    public async Task PublishedV4ContainsValidatedCaptionAppearance()
+    {
+        List<string> calls = [];
+        CaptionAppearance appearance = new(new CaptionRecipe(0.1m, 0.6m, 0.8m, 0.2m, 0.04m,
+            CaptionWeight.Bold, "#FFFFFF", "#000000", 0m, CaptionBorder.Outline, CaptionCasing.Uppercase,
+            CaptionAnimationKind.None, 1), CaptionFontPreset.Montserrat, CaptionHighlightKind.None, "#FFFF00", 0.001m, 0.9m, true);
+        var useCase = CreateUseCase(calls, new RecordingStore(calls),
+            new StyleProfileArtifactPublicationResult.Published(ArtifactId.New()), visionProvider: new SuccessfulVisionProvider(appearance));
+
+        var result = Assert.IsType<CreateStyleProfileResult.Created>(await useCase.ExecuteAsync(new(SessionId, UserId), CancellationToken.None));
+
+        Assert.Equal(4, result.Revision.Profile.SchemaVersion);
+        Assert.Equal(appearance, result.Revision.Profile.CaptionAppearance);
+    }
 
     [Fact]
     public async Task ValidAnalysisPublishesProfileArtifactBeforeStorePublication()
@@ -26,7 +62,7 @@ public sealed class CreateStyleProfileUseCaseTests
 
         CreateStyleProfileResult.Created created = Assert.IsType<CreateStyleProfileResult.Created>(result);
         Assert.Equal(["mimic", "publisher", "store"], calls);
-        Assert.Equal(StyleProfile.CurrentSchemaVersion, created.Revision.Profile.SchemaVersion);
+        Assert.Equal(4, created.Revision.Profile.SchemaVersion);
         Assert.NotNull(created.Revision.Profile.ReferenceAnalysis);
         Assert.Contains(created.Revision.Profile.Provenance, item =>
             item.AnalyzerId == "mimic-reels-mcp" && item.AnalyzerVersion == "0.4.0");
@@ -139,14 +175,15 @@ public sealed class CreateStyleProfileUseCaseTests
         RecordingStore store,
         StyleProfileArtifactPublicationResult publicationResult,
         IReferenceStyleStructureAnalyzer? structureAnalyzer = null,
-        IStyleVisionProvider? visionProvider = null)
+        IStyleVisionProvider? visionProvider = null,
+        StyleProfile? baseProfile = null)
     {
         StyleVisionAnalyzer visionAnalyzer = new(
             visionProvider ?? new SuccessfulVisionProvider(),
             new EmptyAttemptStore(),
             new EmptyApprovalStore());
         return new CreateStyleProfileUseCase(
-            new LoadedReferenceSource(),
+            new LoadedReferenceSource(baseProfile),
             new SuccessfulReferenceAnalyzer(),
             visionAnalyzer,
             structureAnalyzer ?? new RecordingStructureAnalyzer(calls),
@@ -178,7 +215,7 @@ public sealed class CreateStyleProfileUseCaseTests
         [new StyleProfileProvenance("local", "1.0", new string('a', 64))],
         []);
 
-    private sealed class LoadedReferenceSource : IStyleProfileReferenceSource
+    private sealed class LoadedReferenceSource(StyleProfile? baseProfile = null) : IStyleProfileReferenceSource
     {
         public Task<StyleProfileReferenceSourceResult> LoadAsync(
             Guid sessionId,
@@ -189,7 +226,7 @@ public sealed class CreateStyleProfileUseCaseTests
                     ArtifactId.New(),
                     new StyleReferenceAnalysisRequest("reference.mp4", new string('a', 64)),
                     1m,
-                    0.5m)));
+                    0.5m) { BaseProfile = baseProfile }));
 
         public Task<StyleProfileFrameSourceResult> LoadFramesAsync(
             Guid sessionId,
@@ -207,7 +244,7 @@ public sealed class CreateStyleProfileUseCaseTests
             Task.FromResult<StyleReferenceAnalysisResult>(new StyleReferenceAnalysisResult.Succeeded(CreateLocalAnalysis()));
     }
 
-    private sealed class SuccessfulVisionProvider : IStyleVisionProvider
+    private sealed class SuccessfulVisionProvider(CaptionAppearance? appearance = null) : IStyleVisionProvider
     {
         public Task<StyleVisionCostEstimate> EstimateCostAsync(
             StyleVisionRequest request,
@@ -222,7 +259,7 @@ public sealed class CreateStyleProfileUseCaseTests
                     new StyleVisionProviderCategory("Center", 1m),
                     new StyleVisionProviderCategory("Cool", 1m),
                     new StyleVisionProviderCategory("Dissolve", 1m),
-                    new StyleVisionProviderCategory("ProductReveal", 1m)),
+                    new StyleVisionProviderCategory("ProductReveal", 1m), appearance),
                 new StyleVisionUsage(1, 0, 1, 1, 0m)));
     }
 

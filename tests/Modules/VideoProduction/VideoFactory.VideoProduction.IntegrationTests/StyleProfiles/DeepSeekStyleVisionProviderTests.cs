@@ -12,12 +12,91 @@ namespace VideoFactory.VideoProduction.IntegrationTests.StyleProfiles;
 
 public sealed class DeepSeekStyleVisionProviderTests
 {
+    [Fact]
+    public async Task AcceptsVerifiedDetailedFramesForCaptionAppearance()
+    {
+        byte[] bytes = [.. ThumbnailJpegBytes];
+        bytes[7] = 5; bytes[8] = 0;
+        bytes[9] = 2; bytes[10] = 208;
+        var frame = CreateFrame() with { JpegBytes = bytes, WidthPixels = 720, HeightPixels = 1280,
+            Sha256 = Convert.ToHexStringLower(SHA256.HashData(bytes)) };
+        using HttpClient client = CreateClient(new CapturingHandler(SuccessResponse()));
+
+        var result = await new DeepSeekStyleVisionProvider(client, CreateOptions()).AnalyzeAsync(
+            CreateRequest() with { Frames = [frame] }, CancellationToken.None);
+
+        Assert.IsType<StyleVisionResult.Succeeded>(result);
+    }
+
+    [Fact]
+    public async Task CostEstimateReservesPublishedMaximumImageTokensWithoutHttp()
+    {
+        CountingHandler handler = new();
+        using HttpClient client = CreateClient(handler);
+        var provider = new DeepSeekStyleVisionProvider(client, new DeepSeekProviderOptions
+            { ApiKey = "test-key", InputCacheMissPriceUsdPerMillionTokens = 1m, MaxOutputTokens = 1 });
+        var request = CreateRequest() with { Frames = Enumerable.Range(0, 8).Select(_ => CreateFrame()).ToImmutableArray() };
+
+        var result = await provider.EstimateCostAsync(request, CancellationToken.None);
+
+        Assert.True(result.EstimatedCostUsd >= 0.008192m, "Eight images require a reserve of 8192 image tokens at the configured rate.");
+        Assert.Equal(0, handler.CallCount);
+    }
+
+    [Fact]
+    public async Task MapsBoundedCaptionAppearanceAndMarksVisualFontMatchAsApproximate()
+    {
+        CaptionAppearance appearance = new(new CaptionRecipe(0.1m, 0.65m, 0.8m, 0.15m, 0.04m,
+            CaptionWeight.Bold, "#FFFFFF", "#000000", 0m, CaptionBorder.Outline, CaptionCasing.Uppercase,
+            CaptionAnimationKind.WordByWord, 1), CaptionFontPreset.Montserrat, CaptionHighlightKind.ActiveWord, "#FFFF00", 0.001m, 0.9m, false,
+            italic: true, placements: [new(0m, 0.2m, 0.1m, 0.1m, 0.8m, 0.2m), new(0.2m, 1m, 0.1m, 0.7m, 0.8m, 0.2m)],
+            ownerApproval: new CaptionOwnerApproval(new string('a', 64), DateTimeOffset.Parse("2026-12-24T12:00:00Z")));
+        Dictionary<string, object> document = ValidDocument();
+        document["captionAppearance"] = JsonSerializer.SerializeToElement(appearance, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        CapturingHandler handler = new(Envelope(JsonSerializer.Serialize(document), null));
+        using HttpClient client = CreateClient(handler);
+
+        var result = Assert.IsType<StyleVisionResult.Succeeded>(await new DeepSeekStyleVisionProvider(client, CreateOptions())
+            .AnalyzeAsync(CreateRequest(), CancellationToken.None));
+
+        Assert.Equal(CaptionFontPreset.Montserrat, result.Analysis.CaptionAppearance!.FontPreset);
+        Assert.Equal(0.04m, result.Analysis.CaptionAppearance.Recipe.FontSizeHeightFraction);
+        Assert.True(result.Analysis.CaptionAppearance.FontIsApproximate);
+        Assert.Null(result.Analysis.CaptionAppearance.OwnerApproval);
+        Assert.True(result.Analysis.CaptionAppearance.Italic);
+        Assert.Equal(2, result.Analysis.CaptionAppearance.Placements.Length);
+        using JsonDocument payload = JsonDocument.Parse(handler.Body);
+        Assert.Contains("captionAppearance", payload.RootElement.GetProperty("messages")[0].GetProperty("content").GetString());
+    }
+
     private static readonly byte[] ThumbnailJpegBytes =
     [
         0xff, 0xd8,
         0xff, 0xc0, 0x00, 0x0b, 0x08, 0x00, 0xb4, 0x01, 0x40, 0x01, 0x01, 0x11, 0x00,
         0xff, 0xd9
     ];
+
+    [Fact]
+    public async Task TokenLimitFailurePreservesUsageAndReportsSafeSpecificReason()
+    {
+        using HttpClient client = CreateClient(new StubHandler(new
+        {
+            choices = new[] { new { finish_reason = "length", message = new
+                { role = "assistant", content = "private-response-marker", reasoning_content = "private-reasoning-marker" } } },
+            usage = new { prompt_tokens = 10, completion_tokens = 512, total_tokens = 522,
+                prompt_cache_hit_tokens = 2, prompt_cache_miss_tokens = 8 }
+        }));
+        IStyleVisionProvider provider = new DeepSeekStyleVisionProvider(client, CreateOptions());
+
+        StyleVisionResult result = await provider.AnalyzeAsync(CreateRequest(), CancellationToken.None);
+
+        var malformed = Assert.IsType<StyleVisionResult.MalformedResponse>(result);
+        Assert.Equal("style_vision.provider_response_malformed", malformed.ErrorCode);
+        Assert.Contains("finish_reason=length", malformed.Diagnostic, StringComparison.Ordinal);
+        Assert.Equal(512, malformed.Usage!.CompletionTokens);
+        Assert.Equal(0.000308406m, malformed.Usage.ActualCostUsd);
+        Assert.DoesNotContain("private-", malformed.Diagnostic, StringComparison.Ordinal);
+    }
 
     [Fact]
     public async Task ReturnsMalformedResponseWithKnownUsageForInvalidStructuredContent()
@@ -87,6 +166,65 @@ public sealed class DeepSeekStyleVisionProviderTests
         Assert.Equal(
             $"data:image/jpeg;base64,{Convert.ToBase64String(ThumbnailJpegBytes)}",
             content[1].GetProperty("image_url").GetProperty("url").GetString());
+    }
+
+    [Fact]
+    public async Task StructuredTypeFailureReportsKnownPathWithoutResponseValues()
+    {
+        using HttpClient client = CreateClient(new StubHandler(Envelope(
+            """{"captionLayout":{"value":"LowerThird","confidence":"private-response-marker"}}""", null)));
+        var result = Assert.IsType<StyleVisionResult.MalformedResponse>(await new DeepSeekStyleVisionProvider(client, CreateOptions())
+            .AnalyzeAsync(CreateRequest(), CancellationToken.None));
+        Assert.Contains("kind=structure", result.Diagnostic, StringComparison.Ordinal);
+        Assert.Contains("path=$.captionLayout.confidence", result.Diagnostic, StringComparison.Ordinal);
+        Assert.DoesNotContain("private-response-marker", result.Diagnostic, StringComparison.Ordinal);
+        Assert.NotNull(result.Usage);
+    }
+
+    [Fact]
+    public async Task UnexpectedPropertyDiagnosticDoesNotExposeItsNameOrValue()
+    {
+        using HttpClient client = CreateClient(new StubHandler(Envelope(
+            """{"private-field-marker":"private-value-marker"}""", null)));
+        var result = Assert.IsType<StyleVisionResult.MalformedResponse>(await new DeepSeekStyleVisionProvider(client, CreateOptions())
+            .AnalyzeAsync(CreateRequest(), CancellationToken.None));
+        Assert.Contains("kind=structure", result.Diagnostic, StringComparison.Ordinal);
+        Assert.Contains("unknownFields=1", result.Diagnostic, StringComparison.Ordinal);
+        Assert.DoesNotContain("private-", result.Diagnostic, StringComparison.Ordinal);
+    }
+
+    [Theory]
+    [InlineData("", "Assistant content is empty.")]
+    [InlineData("{private-response-marker", "Structured JSON is invalid.")]
+    [InlineData("{}", "Structured categories are invalid.")]
+    public async Task MalformedDiagnosticsIdentifyStageWithoutIncludingResponse(string content, string expected)
+    {
+        using HttpClient client = CreateClient(new StubHandler(Envelope(content, refusal: null)));
+        IStyleVisionProvider provider = new DeepSeekStyleVisionProvider(client, CreateOptions());
+
+        var result = Assert.IsType<StyleVisionResult.MalformedResponse>(
+            await provider.AnalyzeAsync(CreateRequest(), CancellationToken.None));
+
+        Assert.EndsWith(expected, result.Diagnostic, StringComparison.Ordinal);
+        Assert.NotNull(result.Usage);
+        Assert.DoesNotContain("private-response-marker", result.Diagnostic, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ShortClassificationExplicitlyDisablesThinkingWithoutIncreasingTokenBudget()
+    {
+        CapturingHandler handler = new(SuccessResponse());
+        using HttpClient client = CreateClient(handler);
+        DeepSeekProviderOptions options = CreateOptions();
+        IStyleVisionProvider provider = new DeepSeekStyleVisionProvider(client, options);
+
+        StyleVisionResult result = await provider.AnalyzeAsync(CreateRequest(), CancellationToken.None);
+
+        Assert.IsType<StyleVisionResult.Succeeded>(result);
+        using JsonDocument payload = JsonDocument.Parse(handler.Body);
+        Assert.True(payload.RootElement.TryGetProperty("thinking", out JsonElement thinking));
+        Assert.Equal("disabled", thinking.GetProperty("type").GetString());
+        Assert.Equal(options.MaxOutputTokens, payload.RootElement.GetProperty("max_tokens").GetInt32());
     }
 
     [Fact]

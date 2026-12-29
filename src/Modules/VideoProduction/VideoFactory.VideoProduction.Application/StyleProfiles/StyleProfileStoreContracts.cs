@@ -98,7 +98,11 @@ public sealed record StyleProfileIntakeSession(
     string? ErrorCode,
     string? ErrorMessage,
     DateTimeOffset CreatedAt,
-    DateTimeOffset UpdatedAt);
+    DateTimeOffset UpdatedAt)
+{
+    /// <summary>Базовая ревизия обновляемого шаблона или <see langword="null"/> при создании нового профиля.</summary>
+    public StyleProfileRevisionId? BaseRevisionId { get; init; }
+}
 
 /// <summary>Результат начала добавления профиля.</summary>
 public abstract record StartStyleProfileIntakeResult
@@ -210,6 +214,28 @@ public abstract record SetActiveStyleProfileResult
 /// <summary>Сохраняет профили, их ревизии, активный выбор и intake независимо от Telegram SDK.</summary>
 public interface IStyleProfileStore
 {
+    /// <summary>Атомарно публикует подтверждённое владельцем оформление без постановки облачного анализа в очередь.</summary>
+    /// <param name="sessionId">Идентификатор операции для безопасного повтора.</param>
+    /// <param name="telegramUserId">Владелец базовой ревизии.</param>
+    /// <param name="baseRevisionId">Неизменяемая базовая ревизия.</param>
+    /// <param name="profile">Новая ревизия с подтверждением; null недопустим.</param>
+    /// <param name="analysisArtifactId">Зарегистрированный артефакт новой ревизии.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>Результат атомарной публикации; null не возвращается.</returns>
+    Task<PublishStyleProfileRevisionResult> PublishOwnerApprovedAsync(Guid sessionId, long telegramUserId,
+        StyleProfileRevisionId baseRevisionId, StyleProfile profile, ArtifactId analysisArtifactId, CancellationToken cancellationToken) =>
+        Task.FromResult<PublishStyleProfileRevisionResult>(new PublishStyleProfileRevisionResult.Rejected(
+            "style_profile.approval_unsupported", "Owner approval publication is not supported."));
+    /// <summary>Начинает идемпотентную сессию новой ревизии по существующему эталону владельца.</summary>
+    /// <param name="sessionId">Идентификатор операции, сохраняемый при повторе.</param>
+    /// <param name="telegramUserId">Владелец профиля.</param>
+    /// <param name="telegramChatId">Чат для уведомления.</param>
+    /// <param name="baseRevisionId">Неизменяемая базовая ревизия.</param>
+    /// <param name="cancellationToken">Токен отмены.</param>
+    /// <returns>Созданная/существующая сессия или отказ; <see langword="null"/> не возвращается.</returns>
+    Task<StartStyleProfileIntakeResult> StartRevisionIntakeAsync(Guid sessionId, long telegramUserId,
+        long telegramChatId, StyleProfileRevisionId baseRevisionId, CancellationToken cancellationToken) =>
+        Task.FromResult<StartStyleProfileIntakeResult>(new StartStyleProfileIntakeResult.Rejected("style_profile.revision_unsupported", "Revision intake is not supported."));
     /// <summary>Возвращает именованные профили пользователя в порядке создания.</summary>
     Task<IReadOnlyList<StoredStyleProfile>> ListProfilesAsync(
         long telegramUserId,

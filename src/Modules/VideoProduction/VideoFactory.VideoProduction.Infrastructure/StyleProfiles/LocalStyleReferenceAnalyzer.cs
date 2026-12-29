@@ -148,7 +148,12 @@ public sealed class LocalStyleReferenceAnalyzer : IStyleReferenceAnalyzer
         bool hasAudio = probe.Metadata.AudioStreams.Length > 0;
         SpeechStyleProfile speech;
         AudioStyleProfile audio;
-        if (!hasAudio)
+        if (request.VisualFramesOnly)
+        {
+            speech = new SpeechStyleProfile(unknownMetric, unknownMetric, unknownMetric);
+            audio = new AudioStyleProfile(unknownMetric, unknownMetric);
+        }
+        else if (!hasAudio)
         {
             speech = new SpeechStyleProfile(
                 StyleMetric.Known(0m, MeasurementConfidence),
@@ -578,7 +583,8 @@ public sealed class LocalStyleReferenceAnalyzer : IStyleReferenceAnalyzer
 
     private static (int Width, int Height) ScaledDimensions(int width, int height)
     {
-        const int maximumDimension = 320;
+        // Мелкое оформление текста теряется на 320 px; сохраняем детали без увеличения исходника.
+        int maximumDimension = Math.Min(1280, Math.Max(width, height));
         if (width >= height)
             return (maximumDimension, Math.Max(2, (int)Math.Round(height * maximumDimension / (decimal)width) / 2 * 2));
         return (Math.Max(2, (int)Math.Round(width * maximumDimension / (decimal)height) / 2 * 2), maximumDimension);

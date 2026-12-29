@@ -14,6 +14,65 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Planning;
 public sealed class DeepSeekEditPlanProviderTests
 {
     [Fact]
+    public async Task TruncatedPlanningResponseReportsTokenBudgetWithoutExposingContent()
+    {
+        SegmentId segmentId = SegmentId.New();
+        JsonNode response = JsonNode.Parse(JsonResponse(segmentId))!;
+        response["choices"]![0]!["finish_reason"] = "length";
+        response["choices"]![0]!["message"]!["content"] = "private-response-marker";
+        response["usage"]!["completion_tokens"] = 2048;
+        response["usage"]!["total_tokens"] = 2058;
+        using HttpClient client = new(new CapturingHandler(response.ToJsonString())) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
+
+        var result = Assert.IsType<ProviderPlanResult.InvalidResponse>(
+            await provider.CreatePlanAsync(CreateRequest(segmentId), CancellationToken.None));
+
+        Assert.Contains("finish_reason=length", result.ErrorMessage, StringComparison.Ordinal);
+        Assert.Contains("completion_tokens=2048", result.ErrorMessage, StringComparison.Ordinal);
+        Assert.Contains("max_tokens=2048", result.ErrorMessage, StringComparison.Ordinal);
+        Assert.DoesNotContain("private-response-marker", result.ErrorMessage, StringComparison.Ordinal);
+        Assert.Equal(0.001230006m, result.ActualCostUsd);
+    }
+
+    [Fact]
+    public async Task StructuredPlanningExplicitlyDisablesThinkingWithExistingOutputBudget()
+    {
+        SegmentId segmentId = SegmentId.New();
+        CapturingHandler handler = new(JsonResponse(segmentId));
+        using HttpClient client = new(handler) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
+
+        Assert.IsType<ProviderPlanResult.Succeeded>(await provider.CreatePlanAsync(CreateRequest(segmentId), CancellationToken.None));
+
+        using JsonDocument payload = JsonDocument.Parse(handler.Body);
+        Assert.True(payload.RootElement.TryGetProperty("thinking", out JsonElement thinking));
+        Assert.Equal("disabled", thinking.GetProperty("type").GetString());
+        Assert.Equal(2048, payload.RootElement.GetProperty("max_tokens").GetInt32());
+        Assert.Equal("json_object", payload.RootElement.GetProperty("response_format").GetProperty("type").GetString());
+    }
+
+    [Theory]
+    [InlineData("", "Assistant content is empty.")]
+    [InlineData("{private-response-marker", "Structured plan JSON is invalid.")]
+    [InlineData("{}", "Plan schema or required fields are invalid.")]
+    public async Task PlanningDiagnosticsIdentifyRejectionStage(string content, string expected)
+    {
+        SegmentId segmentId = SegmentId.New();
+        JsonNode response = JsonNode.Parse(JsonResponse(segmentId))!;
+        response["choices"]![0]!["message"]!["content"] = content;
+        using HttpClient client = new(new CapturingHandler(response.ToJsonString())) { BaseAddress = new Uri("https://api.deepseek.test/") };
+        IEditPlanProvider provider = new DeepSeekEditPlanProvider(client, CreateOptions());
+
+        var result = Assert.IsType<ProviderPlanResult.InvalidResponse>(
+            await provider.CreatePlanAsync(CreateRequest(segmentId), CancellationToken.None));
+
+        Assert.EndsWith(expected, result.ErrorMessage, StringComparison.Ordinal);
+        Assert.Equal(0.000002406m, result.ActualCostUsd);
+        Assert.DoesNotContain("private-response-marker", result.ErrorMessage, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task SendsOnlySafeProfileConstraintsWithoutReferenceIdentity()
     {
         SegmentId segmentId = SegmentId.New();
@@ -285,7 +344,7 @@ public sealed class DeepSeekEditPlanProviderTests
                 Assert.IsType<ProviderPlanResult.InvalidResponse>(result);
 
             Assert.Equal("planning.provider_response_invalid", invalid.ErrorCode);
-            Assert.Equal("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage);
+            Assert.StartsWith("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage, StringComparison.Ordinal);
             Assert.Equal(0.000002406m, invalid.ActualCostUsd);
         }
     }
@@ -322,7 +381,7 @@ public sealed class DeepSeekEditPlanProviderTests
         ProviderPlanResult.InvalidResponse invalid =
             Assert.IsType<ProviderPlanResult.InvalidResponse>(result);
 
-        Assert.Equal("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage);
+        Assert.StartsWith("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage, StringComparison.Ordinal);
         Assert.Equal(hasKnownCost ? 0.000002406m : null, invalid.ActualCostUsd);
     }
 
@@ -402,7 +461,7 @@ public sealed class DeepSeekEditPlanProviderTests
         ProviderPlanResult.InvalidResponse invalid =
             Assert.IsType<ProviderPlanResult.InvalidResponse>(result);
 
-        Assert.Equal("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage);
+        Assert.StartsWith("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage, StringComparison.Ordinal);
         Assert.Equal(0.000002406m, invalid.ActualCostUsd);
     }
 
@@ -433,7 +492,7 @@ public sealed class DeepSeekEditPlanProviderTests
         ProviderPlanResult.InvalidResponse invalid =
             Assert.IsType<ProviderPlanResult.InvalidResponse>(result);
 
-        Assert.Equal("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage);
+        Assert.StartsWith("DeepSeek returned an invalid structured planning response.", invalid.ErrorMessage, StringComparison.Ordinal);
         Assert.Equal(0.000002406m, invalid.ActualCostUsd);
     }
 

@@ -92,6 +92,47 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
     }
 
     /// <inheritdoc />
+    public async Task<StartStyleProfileIntakeResult> StartRevisionIntakeAsync(Guid sessionId, long telegramUserId,
+        long telegramChatId, StyleProfileRevisionId baseRevisionId, CancellationToken cancellationToken)
+    {
+        if (sessionId == Guid.Empty || telegramUserId <= 0 || telegramChatId == 0 || baseRevisionId.IsEmpty)
+            return new StartStyleProfileIntakeResult.Rejected("style_profile.revision_invalid", "Revision intake identifiers are invalid.");
+        await using SqliteConnection connection = await OpenAsync(cancellationToken);
+        await using SqliteTransaction transaction = (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
+        var existing = await GetIntakeAsync(connection, transaction, sessionId, telegramUserId, cancellationToken);
+        if (existing is not null)
+            return existing.BaseRevisionId == baseRevisionId ? new StartStyleProfileIntakeResult.Existing(existing)
+                : new StartStyleProfileIntakeResult.Conflict(existing);
+        var open = await GetOpenIntakeAsync(connection, transaction, telegramUserId, cancellationToken);
+        if (open is not null) return new StartStyleProfileIntakeResult.Conflict(open);
+        var basis = await GetRevisionAsync(connection, transaction, telegramUserId, baseRevisionId, cancellationToken);
+        if (basis?.Profile.ReferenceAnalysis is null)
+            return new StartStyleProfileIntakeResult.Rejected("style_profile.revision_not_found", "An owned V3/V4 base revision is required.");
+        var profile = await GetProfileAsync(connection, transaction, telegramUserId, basis.Profile.Id, cancellationToken);
+        if (profile is null) return new StartStyleProfileIntakeResult.Rejected("style_profile.revision_not_found", "The owned profile was not found.");
+        await using SqliteCommand insert = connection.CreateCommand();
+        insert.Transaction = transaction;
+        insert.CommandText = """
+            INSERT INTO style_profile_intake_sessions
+              (session_id, telegram_user_id, telegram_chat_id, status, display_name, normalized_name,
+               reference_artifact_id, base_revision_id, created_at, updated_at)
+            VALUES ($session, $owner, $chat, 2, $name, $normalized, $reference, $base, $now, $now);
+            """;
+        insert.Parameters.AddWithValue("$session", sessionId.ToString("N"));
+        insert.Parameters.AddWithValue("$owner", telegramUserId);
+        insert.Parameters.AddWithValue("$chat", telegramChatId);
+        insert.Parameters.AddWithValue("$name", profile.Name);
+        insert.Parameters.AddWithValue("$normalized", profile.NormalizedName);
+        insert.Parameters.AddWithValue("$reference", basis.ReferenceArtifactId.ToString());
+        insert.Parameters.AddWithValue("$base", baseRevisionId.ToString());
+        insert.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+        await insert.ExecuteNonQueryAsync(cancellationToken);
+        var created = (await GetIntakeAsync(connection, transaction, sessionId, telegramUserId, cancellationToken))!;
+        await transaction.CommitAsync(cancellationToken);
+        return new StartStyleProfileIntakeResult.Started(created);
+    }
+
+    /// <inheritdoc />
     public async Task<StartStyleProfileIntakeResult> StartIntakeAsync(
         Guid sessionId,
         long telegramUserId,
@@ -230,11 +271,21 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
     }
 
     /// <inheritdoc />
-    public async Task<PublishStyleProfileRevisionResult> PublishAsync(
+    public Task<PublishStyleProfileRevisionResult> PublishAsync(
         Guid sessionId,
         long telegramUserId,
         StyleProfile profile,
         ArtifactId analysisArtifactId,
+        CancellationToken cancellationToken) =>
+        PublishCoreAsync(sessionId, telegramUserId, profile, analysisArtifactId, null, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<PublishStyleProfileRevisionResult> PublishOwnerApprovedAsync(Guid sessionId, long telegramUserId,
+        StyleProfileRevisionId baseRevisionId, StyleProfile profile, ArtifactId analysisArtifactId, CancellationToken cancellationToken) =>
+        PublishCoreAsync(sessionId, telegramUserId, profile, analysisArtifactId, baseRevisionId, cancellationToken);
+
+    private async Task<PublishStyleProfileRevisionResult> PublishCoreAsync(Guid sessionId, long telegramUserId,
+        StyleProfile profile, ArtifactId analysisArtifactId, StyleProfileRevisionId? approvedBaseRevision,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(profile);
@@ -247,6 +298,41 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
             (SqliteTransaction)await connection.BeginTransactionAsync(cancellationToken);
         StyleProfileIntakeSession? intake = await GetIntakeAsync(
             connection, transaction, sessionId, telegramUserId, cancellationToken);
+        if (approvedBaseRevision is { } approvedBase)
+        {
+            var basis = await GetRevisionAsync(connection, transaction, telegramUserId, approvedBase, cancellationToken);
+            if (basis?.Profile.ReferenceAnalysis is null || profile.CaptionAppearance?.OwnerApproval is null
+                || profile.Id != basis.Profile.Id || profile.RevisionId == approvedBase
+                || new StyleProfile(basis.Profile, profile.RevisionId, profile.CaptionAppearance).Fingerprint != profile.Fingerprint)
+                return new PublishStyleProfileRevisionResult.Rejected("style_profile.approval_invalid", "An owned base revision and caption-only owner approval are required.");
+            if (intake is not null && (intake.BaseRevisionId != approvedBase || intake.Status != StyleProfileIntakeStatus.Completed))
+                return new PublishStyleProfileRevisionResult.Conflict(intake);
+            if (intake is null)
+            {
+                var open = await GetOpenIntakeAsync(connection, transaction, telegramUserId, cancellationToken);
+                if (open is not null) return new PublishStyleProfileRevisionResult.Conflict(open);
+                // Сессия становится видимой только вместе с завершённой публикацией: worker не может вызвать AI.
+                await using SqliteCommand insert = connection.CreateCommand();
+                insert.Transaction = transaction;
+                insert.CommandText = """
+                    INSERT OR IGNORE INTO style_profile_intake_sessions
+                      (session_id, telegram_user_id, telegram_chat_id, status, display_name, normalized_name,
+                       reference_artifact_id, base_revision_id, created_at, updated_at)
+                    SELECT $session, telegram_user_id, telegram_user_id, 2, display_name, normalized_name,
+                           $reference, $base, $now, $now
+                    FROM style_profiles WHERE profile_id = $profile AND telegram_user_id = $owner;
+                    """;
+                insert.Parameters.AddWithValue("$session", sessionId.ToString("N"));
+                insert.Parameters.AddWithValue("$owner", telegramUserId);
+                insert.Parameters.AddWithValue("$profile", profile.Id.ToString());
+                insert.Parameters.AddWithValue("$reference", basis.ReferenceArtifactId.ToString());
+                insert.Parameters.AddWithValue("$base", approvedBase.ToString());
+                insert.Parameters.AddWithValue("$now", DateTimeOffset.UtcNow.ToString("O"));
+                if (await insert.ExecuteNonQueryAsync(cancellationToken) != 1)
+                    return new PublishStyleProfileRevisionResult.Rejected("style_profile.approval_conflict", "The operation identity is already in use.");
+                intake = await GetIntakeAsync(connection, transaction, sessionId, telegramUserId, cancellationToken);
+            }
+        }
         if (intake is null)
             return new PublishStyleProfileRevisionResult.NotFound();
 
@@ -263,6 +349,13 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
         if (!await ArtifactExistsAsync(connection, transaction, analysisArtifactId, cancellationToken))
             return new PublishStyleProfileRevisionResult.Rejected(
                 "style_profile.analysis_not_found", "Analysis artifact was not found.");
+
+        if (intake.BaseRevisionId is { } baseRevision)
+        {
+            var basis = await GetRevisionAsync(connection, transaction, telegramUserId, baseRevision, cancellationToken);
+            if (basis is null || basis.Profile.Id != profile.Id || basis.ReferenceArtifactId != intake.ReferenceArtifactId)
+                return new PublishStyleProfileRevisionResult.Rejected("style_profile.revision_mismatch", "The new revision must retain the owned profile and reference identity.");
+        }
 
         StoredStyleProfileRevision? existingRevision = await GetRevisionAsync(
             connection, transaction, telegramUserId, profile.RevisionId, cancellationToken);
@@ -319,7 +412,7 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
             command.CommandText = """
                 INSERT INTO style_profiles (
                     profile_id, telegram_user_id, display_name, normalized_name, created_at)
-                VALUES ($profileId, $userId, $displayName, $normalizedName, $createdAt);
+                SELECT $profileId, $userId, $displayName, $normalizedName, $createdAt WHERE $newProfile = 1;
 
                 INSERT INTO style_profile_revisions (
                     revision_id, profile_id, schema_version, profile_json, fingerprint,
@@ -335,6 +428,7 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
                     selected_at = excluded.selected_at;
                 """;
             command.Parameters.AddWithValue("$profileId", profile.Id.ToString());
+            command.Parameters.AddWithValue("$newProfile", intake.BaseRevisionId is null ? 1 : 0);
             command.Parameters.AddWithValue("$revisionId", profile.RevisionId.ToString());
             command.Parameters.AddWithValue("$userId", telegramUserId);
             command.Parameters.AddWithValue("$displayName", intake.Name);
@@ -691,7 +785,8 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
         reader.IsDBNull(10) ? null : reader.GetString(10),
         reader.IsDBNull(11) ? null : reader.GetString(11),
         DateTimeOffset.Parse(reader.GetString(12), CultureInfo.InvariantCulture),
-        DateTimeOffset.Parse(reader.GetString(13), CultureInfo.InvariantCulture));
+        DateTimeOffset.Parse(reader.GetString(13), CultureInfo.InvariantCulture))
+        { BaseRevisionId = reader.IsDBNull(14) ? null : new StyleProfileRevisionId(Guid.ParseExact(reader.GetString(14), "N")) };
 
     private static async Task<StoredStyleProfileRevision?> GetRevisionAsync(
         SqliteConnection connection,
@@ -794,7 +889,7 @@ public sealed class SqliteStyleProfileStore : IStyleProfileStore
         SELECT session_id, telegram_user_id, telegram_chat_id, status,
                display_name, normalized_name, reference_artifact_id, analysis_artifact_id,
                completed_profile_id, completed_revision_id, error_code, error_message,
-               created_at, updated_at
+               created_at, updated_at, base_revision_id
         FROM style_profile_intake_sessions
         """;
 }

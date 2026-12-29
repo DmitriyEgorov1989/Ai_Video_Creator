@@ -22,10 +22,12 @@ public sealed record StyleVisionFrame(
 /// <param name="ReferenceSha256">SHA-256 эталона в lowercase hex; <see langword="null" /> недопустим.</param>
 /// <param name="Frames">До восьми уменьшенных JPEG-кадров; <see langword="null" /> недопустим.</param>
 /// <param name="LocalAnalysis">Локальные агрегаты и категории или <see langword="null" />, если CV-анализ недоступен.</param>
+/// <param name="ReferenceDurationMicroseconds">Длительность эталона для нормализованных областей или <see langword="null"/> в прежних запросах.</param>
 public sealed record StyleVisionRequest(
     string ReferenceSha256,
     ImmutableArray<StyleVisionFrame> Frames,
-    StyleReferenceCvAnalysis? LocalAnalysis);
+    StyleReferenceCvAnalysis? LocalAnalysis,
+    long? ReferenceDurationMicroseconds = null);
 
 /// <summary>Содержит проверенное нейтральное значение категории и confidence провайдера.</summary>
 /// <param name="Value">Значение из закрытого набора; <see langword="null" /> недопустимо.</param>
@@ -37,11 +39,13 @@ public sealed record StyleVisionProviderCategory(string Value, decimal Confidenc
 /// <param name="Palette">Характер палитры; <see langword="null" /> недопустим.</param>
 /// <param name="Transition">Преобладающий переход; <see langword="null" /> недопустим.</param>
 /// <param name="VisualHook">Архетип первого кадра; <see langword="null" /> недопустим.</param>
+/// <param name="CaptionAppearance">Оформление субтитров либо <see langword="null"/>, если не распознано.</param>
 public sealed record StyleVisionProviderAnalysis(
     StyleVisionProviderCategory Captions,
     StyleVisionProviderCategory Palette,
     StyleVisionProviderCategory Transition,
-    StyleVisionProviderCategory VisualHook);
+    StyleVisionProviderCategory VisualHook,
+    CaptionAppearance? CaptionAppearance = null);
 
 /// <summary>Оценивает стоимость вызова без выполнения сетевого запроса.</summary>
 /// <param name="EstimatedCostUsd">Консервативная оценка стоимости в долларах США.</param>

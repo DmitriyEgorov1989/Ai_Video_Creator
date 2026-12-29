@@ -135,6 +135,15 @@ public class StyleProfileCreationWorker : BackgroundService
         }
     }
 
+    private static string CompletionText(StyleProfileIntakeSession intake, VideoFactory.VideoProduction.Domain.StyleProfiles.StyleProfile profile)
+    {
+        string text = intake.BaseRevisionId is null ? "Шаблон создан и выбран." : "Шаблон обновлён и выбран.";
+        if (profile.SchemaVersion >= 4 && profile.CaptionAppearance is null)
+            return text + " Оформление субтитров не распознано: будет использован стандартный вариант.";
+        return profile.CaptionAppearance?.FontIsApproximate == true
+            ? text + " Шрифт подобран приблизительно по референсу." : text;
+    }
+
     private async Task HandleResultAsync(
         StyleProfileIntakeSession intake,
         CreateStyleProfileResult result,
@@ -148,7 +157,7 @@ public class StyleProfileCreationWorker : BackgroundService
                     "Style profile creation completed for {SessionId} {ProfileId} at {Stage}",
                     intake.SessionId, created.Profile.Id, "Completed");
                 await responder.SendTextAsync(
-                    intake.TelegramChatId, "Шаблон создан и выбран.", cancellationToken);
+                    intake.TelegramChatId, CompletionText(intake, created.Revision.Profile), cancellationToken);
                 break;
             case CreateStyleProfileResult.Existing existing:
                 RemoveAnnouncedApprovals(intake.SessionId);
@@ -156,7 +165,7 @@ public class StyleProfileCreationWorker : BackgroundService
                     "Style profile creation restored for {SessionId} {ProfileId} at {Stage}",
                     intake.SessionId, existing.Profile.Id, "Completed");
                 await responder.SendTextAsync(
-                    intake.TelegramChatId, "Шаблон создан и выбран.", cancellationToken);
+                    intake.TelegramChatId, CompletionText(intake, existing.Revision.Profile), cancellationToken);
                 break;
             case CreateStyleProfileResult.CostApprovalRequired approval:
                 if (announcedApprovals.Contains((intake.SessionId, approval.ApprovalVersion)))

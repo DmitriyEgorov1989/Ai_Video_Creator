@@ -1,11 +1,32 @@
 using System.Collections.Immutable;
 using VideoFactory.VideoProduction.Application.StyleProfiles;
 using VideoFactory.VideoProduction.Domain.StyleProfiles;
+using VideoFactory.VideoProduction.UnitTests.Fixtures;
 
 namespace VideoFactory.VideoProduction.UnitTests.StyleProfiles;
 
 public sealed class StyleVisionAnalyzerTests
 {
+    [Theory]
+    [InlineData(0.9, true)]
+    [InlineData(0.4, false)]
+    public async Task CaptionAppearanceUsesConfidenceGateAndSurvivesCachedResult(double confidence, bool accepted)
+    {
+        CaptionAppearance appearance = new(StyleProfileFixture.CreateRecipe([0m, 1m]).Captions,
+            CaptionFontPreset.Inter, CaptionHighlightKind.None, "#FFFF00", 0m, (decimal)confidence, true);
+        var response = (StyleVisionResult.Succeeded)CreateProviderSuccess();
+        response = response with { Analysis = response.Analysis with { CaptionAppearance = appearance } };
+        StubProvider provider = new(0m, response);
+        StyleVisionAnalyzer analyzer = new(provider, new InMemoryAttemptStore(), new InMemoryApprovalStore());
+        var request = CreateAnalyzerRequest(1m);
+
+        var first = Assert.IsType<StyleVisionAnalyzerResult.Succeeded>(await analyzer.ExecuteAsync(request, CancellationToken.None));
+        var repeated = Assert.IsType<StyleVisionAnalyzerResult.Succeeded>(await analyzer.ExecuteAsync(request, CancellationToken.None));
+
+        Assert.Equal(accepted ? appearance : null, first.Analysis.CaptionAppearance);
+        Assert.Equal(first.Analysis.CaptionAppearance, repeated.Analysis.CaptionAppearance);
+        Assert.Equal(1, provider.AnalyzeCallCount);
+    }
     [Fact]
     public async Task EstimateAboveLimitRequiresApprovalWithoutCallingProvider()
     {

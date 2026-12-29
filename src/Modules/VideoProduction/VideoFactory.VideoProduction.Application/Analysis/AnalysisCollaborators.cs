@@ -61,6 +61,8 @@ public sealed record SceneDetectionResult(
     string? ErrorCode,
     string? ErrorMessage)
 {
+    /// <summary>Измеренные неподвижные интервалы master; null означает, что измерение недоступно, пустой набор — неподвижных интервалов нет.</summary>
+    public IReadOnlyList<MasterRange>? StaticIntervals { get; init; }
     /// <summary>Создаёт успешный результат.</summary>
     public static SceneDetectionResult Succeeded(IReadOnlyList<MasterRange> scenes) =>
         new(true, scenes, null, null);

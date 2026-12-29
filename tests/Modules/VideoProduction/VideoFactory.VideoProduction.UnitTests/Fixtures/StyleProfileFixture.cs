@@ -87,10 +87,11 @@ internal static class StyleProfileFixture
 
     internal static StyleProfile CreateV3(
         ImmutableArray<ReferenceStyleShot>? shots = null,
-        ReferenceStyleAnalysis? referenceAnalysis = null) => new(
+        ReferenceStyleAnalysis? referenceAnalysis = null,
+        PacingStyleProfile? pacing = null) => new(
         StyleProfileId.New(),
         StyleProfileRevisionId.New(),
-        new PacingStyleProfile(
+        pacing ?? new PacingStyleProfile(
             StyleMetric.Unknown(),
             StyleMetric.Unknown(),
             StyleMetric.Unknown(),
