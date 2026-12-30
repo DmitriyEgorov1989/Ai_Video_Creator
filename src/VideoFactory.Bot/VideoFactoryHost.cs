@@ -353,8 +353,13 @@ public static class VideoFactoryHost
                 services.GetRequiredService<IProcessRunner>(),
                 options.FfmpegPath);
         });
-        builder.Services.AddSingleton<IJobWorkQueue>(services =>
+        builder.Services.AddSingleton<SqliteJobWorkQueue>(services =>
             new SqliteJobWorkQueue(BuildConnectionString(services)));
+        builder.Services.AddSingleton<IJobWorkQueue>(services => services.GetRequiredService<SqliteJobWorkQueue>());
+        builder.Services.AddSingleton<VideoFactory.VideoProduction.Application.Ai.IJobAiWaitStore>(services =>
+            services.GetRequiredService<SqliteJobWorkQueue>());
+        builder.Services.AddSingleton<VideoFactory.VideoProduction.Application.Ai.IAiOperationStore>(services =>
+            new SqliteAiOperationStore(BuildConnectionString(services)));
          builder.Services.AddSingleton<IJobStateStore>(services =>
               new SqliteJobStateStore(BuildConnectionString(services)));
          builder.Services.AddSingleton<IJobEventStore>(services =>

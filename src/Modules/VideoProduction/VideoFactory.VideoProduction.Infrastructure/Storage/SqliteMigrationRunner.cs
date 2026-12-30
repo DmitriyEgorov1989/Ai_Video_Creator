@@ -380,6 +380,61 @@ public sealed class SqliteMigrationRunner
                 cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
         }
 
+        if (!await IsAppliedAsync(connection, transaction, 26, cancellationToken))
+        {
+            await ExecuteAsync(connection, transaction, """
+                CREATE TABLE ai_operations (
+                    operation_key TEXT PRIMARY KEY NOT NULL,
+                    status TEXT NOT NULL CHECK (status IN ('started', 'completed')),
+                    result_json TEXT NULL,
+                    started_at TEXT NOT NULL,
+                    completed_at TEXT NULL,
+                    CHECK ((status = 'started' AND result_json IS NULL AND completed_at IS NULL)
+                        OR (status = 'completed' AND result_json IS NOT NULL AND completed_at IS NOT NULL))
+                );
+                """, cancellationToken);
+            await ExecuteAsync(connection, transaction,
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (26, $appliedAt);",
+                cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
+        if (!await IsAppliedAsync(connection, transaction, 27, cancellationToken))
+        {
+            await ExecuteAsync(connection, transaction, """
+                CREATE TABLE ai_operation_attempts (
+                    operation_key TEXT NOT NULL REFERENCES ai_operations(operation_key),
+                    attempt_number INTEGER NOT NULL CHECK (attempt_number > 0),
+                    status TEXT NOT NULL CHECK (status IN ('started', 'completed')),
+                    result_json TEXT NULL,
+                    failure_kind TEXT NULL,
+                    retry_at TEXT NULL,
+                    authentication_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(authentication_confirmed IN (0,1)),
+                    started_at TEXT NOT NULL,
+                    completed_at TEXT NULL,
+                    PRIMARY KEY(operation_key, attempt_number),
+                    CHECK ((status = 'started' AND result_json IS NULL AND completed_at IS NULL)
+                        OR (status = 'completed' AND result_json IS NOT NULL AND completed_at IS NOT NULL))
+                );
+                INSERT INTO ai_operation_attempts
+                    (operation_key, attempt_number, status, result_json, failure_kind, retry_at, started_at, completed_at)
+                SELECT operation_key, 1, status, result_json,
+                    CASE json_extract(result_json, '$.failure.kind')
+                        WHEN 1 THEN 'AuthenticationRequired' WHEN 2 THEN 'QuotaExceeded' ELSE NULL END,
+                    json_extract(result_json, '$.failure.retryAtUtc'), started_at, completed_at
+                FROM ai_operations;
+                CREATE TABLE job_ai_waits (
+                    job_id TEXT PRIMARY KEY NOT NULL REFERENCES jobs(job_id) ON DELETE CASCADE,
+                    stage INTEGER NOT NULL,
+                    operation_key TEXT NOT NULL,
+                    attempt_number INTEGER NOT NULL,
+                    FOREIGN KEY(operation_key, attempt_number) REFERENCES ai_operation_attempts(operation_key, attempt_number)
+                );
+                """, cancellationToken);
+            await ExecuteAsync(connection, transaction,
+                "INSERT INTO schema_migrations (version, applied_at) VALUES (27, $appliedAt);",
+                cancellationToken, ("$appliedAt", DateTimeOffset.UtcNow.ToString("O")));
+        }
+
         await transaction.CommitAsync(cancellationToken);
         await ExecuteAsync(connection, transaction: null, "PRAGMA foreign_keys = ON;", cancellationToken);
     }

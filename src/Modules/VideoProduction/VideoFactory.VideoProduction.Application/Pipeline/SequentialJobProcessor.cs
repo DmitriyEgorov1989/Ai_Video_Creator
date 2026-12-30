@@ -1,4 +1,5 @@
 using System.Text.Json;
+using VideoFactory.VideoProduction.Application.Ai;
 using VideoFactory.VideoProduction.Application.Events;
 using VideoFactory.VideoProduction.Application.Jobs.CreateJob;
 using VideoFactory.VideoProduction.Application.Jobs.Queue;
@@ -22,6 +23,7 @@ public sealed class SequentialJobProcessor
     private readonly IJobCancellationCoordinator? cancellationCoordinator;
     private readonly IJobEventStore? eventStore;
     private readonly IJobEventSignal? eventSignal;
+    private readonly IJobAiWaitStore? aiWaitStore;
 
     /// <summary>
     /// Создаёт последовательный процессор Job.
@@ -34,7 +36,8 @@ public sealed class SequentialJobProcessor
         IJobCancellationStore? cancellationStore = null,
         IJobCancellationCoordinator? cancellationCoordinator = null,
         IJobEventStore? eventStore = null,
-        IJobEventSignal? eventSignal = null)
+        IJobEventSignal? eventSignal = null,
+        IJobAiWaitStore? aiWaitStore = null)
     {
         this.workQueue = workQueue;
         this.stateStore = stateStore;
@@ -44,6 +47,7 @@ public sealed class SequentialJobProcessor
         this.cancellationCoordinator = cancellationCoordinator;
         this.eventStore = eventStore;
         this.eventSignal = eventSignal;
+        this.aiWaitStore = aiWaitStore;
     }
 
     /// <summary>
@@ -194,10 +198,14 @@ public sealed class SequentialJobProcessor
                 "Stage execution was cancelled by the user.");
         }
 
+        if (result.Kind == StageExecutionKind.WaitingForAi && (aiWaitStore is null || result.AiOperation is null))
+            result = StageExecutionResult.Permanent("ai.wait_not_configured", "AI wait requires a store and a persisted operation reference.");
+
         StageAttemptStatus attemptStatus = result.Kind switch
         {
             StageExecutionKind.Completed => StageAttemptStatus.Completed,
             StageExecutionKind.WaitingForApproval => StageAttemptStatus.Completed,
+            StageExecutionKind.WaitingForAi => StageAttemptStatus.WaitingForAi,
             StageExecutionKind.Retryable when visitAttemptNumber < maxStageAttempts => StageAttemptStatus.Retryable,
             StageExecutionKind.Retryable => StageAttemptStatus.Permanent,
             StageExecutionKind.Permanent => StageAttemptStatus.Permanent,
@@ -221,7 +229,19 @@ public sealed class SequentialJobProcessor
                 DateTimeOffset.UtcNow),
             persistenceToken);
 
-        if (result.Kind == StageExecutionKind.Completed)
+        if (result.Kind == StageExecutionKind.WaitingForAi)
+        {
+            bool waiting = await aiWaitStore!.TryWaitAsync(job.JobId, job.Progress.Stage, workerId, result.AiOperation!, persistenceToken);
+            if (waiting && eventStore is not null)
+            {
+                var waitingEvent = new JobEventRecord(Guid.NewGuid(), job.JobId, job.VariantId,
+                    "job.waiting_for_ai", job.Progress.Stage,
+                    JsonSerializer.Serialize(new { errorCode = result.ErrorCode }), DateTimeOffset.UtcNow);
+                await eventStore.AppendAsync(waitingEvent, persistenceToken);
+                eventSignal?.Publish(waitingEvent);
+            }
+        }
+        else if (result.Kind == StageExecutionKind.Completed)
         {
             JobProgress nextProgress = JobStageTransitions.Complete(
                 job.Progress,

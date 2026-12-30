@@ -37,13 +37,13 @@ public sealed class SqliteJobCancellationStore : IJobCancellationStore
             SELECT job_id
             FROM jobs
             WHERE telegram_user_id = $telegramUserId
-              AND status = $running
-              AND stage IN ($analysis, $rendering)
+              AND ((status = $running AND stage IN ($analysis, $rendering)) OR status = $waiting)
             ORDER BY updated_at DESC
             LIMIT 1;
             """;
         command.Parameters.AddWithValue("$telegramUserId", telegramUserId);
         command.Parameters.AddWithValue("$running", (int)JobStatus.Running);
+        command.Parameters.AddWithValue("$waiting", (int)JobStatus.WaitingForAi);
         command.Parameters.AddWithValue("$analysis", (int)ProductionStage.Analysis);
         command.Parameters.AddWithValue("$rendering", (int)ProductionStage.Rendering);
         object? value = await command.ExecuteScalarAsync(cancellationToken);

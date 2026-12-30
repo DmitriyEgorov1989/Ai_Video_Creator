@@ -152,7 +152,7 @@ public sealed class CancelJobUseCase
         this.coordinator = coordinator;
     }
 
-    /// <summary>Запрашивает отмену активного Analysis или Rendering.</summary>
+    /// <summary>Запрашивает отмену активного Analysis, Rendering или задания, ожидающего AI.</summary>
     /// <param name="telegramUserId">Telegram user ID.</param>
     /// <param name="cancellationToken">Токен отмены операции.</param>
     /// <returns>Типизированный результат отмены.</returns>
@@ -166,7 +166,7 @@ public sealed class CancelJobUseCase
             return new JobCancellationResult.NoActiveJob();
         }
 
-        if (job.Progress.Stage is not (ProductionStage.Analysis or ProductionStage.Rendering))
+        if (job.Progress.Status != JobStatus.WaitingForAi && job.Progress.Stage is not (ProductionStage.Analysis or ProductionStage.Rendering))
         {
             return new JobCancellationResult.UnsupportedStage(job.Progress.Stage);
         }

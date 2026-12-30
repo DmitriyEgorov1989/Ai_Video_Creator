@@ -46,5 +46,8 @@ public enum StageAttemptStatus
     Permanent,
 
     /// <summary>Этап отменён.</summary>
-    Cancelled
+    Cancelled,
+
+    /// <summary>Этап приостановлен из-за ожидания AI; запись не расходует бюджет повторов этапа.</summary>
+    WaitingForAi
 }

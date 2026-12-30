@@ -33,7 +33,10 @@ public enum JobStatus
     /// <summary>
     /// Обработка задания отменена.
     /// </summary>
-    Cancelled
+    Cancelled,
+
+    /// <summary>Задание ожидает восстановления квоты или авторизации AI-провайдера.</summary>
+    WaitingForAi
 }
 
 /// <summary>
@@ -369,6 +372,20 @@ public sealed class JobProgress
     {
         RequireConfirmation(ConfirmationKind.CostApproval);
         return Next(JobStatus.Running, ProductionStage.Planning, EffectiveMode, null);
+    }
+
+    /// <summary>Приостанавливает текущий выполняемый этап до восстановления доступа к AI.</summary>
+    public JobProgress AwaitAi()
+    {
+        RequireRunning(Stage);
+        return Next(JobStatus.WaitingForAi, Stage, EffectiveMode, null);
+    }
+
+    /// <summary>Возвращает ожидающее AI задание к тому же этапу после проверки условия продолжения.</summary>
+    public JobProgress ResumeAi()
+    {
+        Require(JobStatus.WaitingForAi, Stage);
+        return Next(JobStatus.Running, Stage, EffectiveMode, null);
     }
 
     /// <summary>

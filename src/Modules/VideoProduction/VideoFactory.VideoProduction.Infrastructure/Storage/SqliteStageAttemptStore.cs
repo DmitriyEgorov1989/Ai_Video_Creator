@@ -142,6 +142,7 @@ public sealed class SqliteStageAttemptStore : IStageAttemptStore
             FROM stage_attempts
             WHERE job_id = $jobId
               AND stage = $stage
+              AND status <> 'WaitingForAi'
               AND attempt_number > COALESCE((
                   SELECT MAX(attempt_number)
                   FROM stage_attempts

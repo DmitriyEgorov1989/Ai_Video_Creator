@@ -11,6 +11,25 @@ namespace VideoFactory.Bot.Tests.Telegram;
 public sealed class TelegramJobNotificationServiceTests
 {
     [Fact]
+    public async Task AiWaitIsReportedOnceEvenImmediatelyAfterProgressMessage()
+    {
+        var jobId = JobId.New();
+        var responder = new FakeResponder();
+        var service = new TelegramJobNotificationService(
+            new TelegramOptions { AllowedUserId = 123456789, ProgressMessageIntervalSeconds = 5 },
+            new FakeJobStateStore(CreateJob(jobId) with
+            {
+                Progress = JobProgress.Restore(JobStatus.WaitingForAi, ProductionStage.Analysis, ProductionMode.Fast, ProductionMode.Fast, null)
+            }), responder);
+        await service.NotifyAsync(Event(jobId, "job.stage_changed", ProductionStage.Analysis), CancellationToken.None);
+        var waiting = Event(jobId, "job.waiting_for_ai", ProductionStage.Analysis);
+        await service.NotifyAsync(waiting, CancellationToken.None);
+        await service.NotifyAsync(waiting, CancellationToken.None);
+        Assert.Equal(2, responder.Messages.Count);
+        Assert.Equal("Задание сохранено. Обработка приостановлена до восстановления квоты или авторизации AI-провайдера.", responder.Messages[1]);
+    }
+
+    [Fact]
     public async Task RepeatedStageEventsWithinConfiguredIntervalProduceOneMessage()
     {
         JobId jobId = JobId.New();

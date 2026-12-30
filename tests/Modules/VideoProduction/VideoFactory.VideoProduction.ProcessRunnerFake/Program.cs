@@ -9,6 +9,8 @@ if (args.Length == 0)
 
 switch (args[0])
 {
+    case "app-server":
+        return await CodexServerFake.RunAsync(args);
     case "success":
         Console.Out.Write("success-output");
         Console.Error.Write("success-diagnostic");

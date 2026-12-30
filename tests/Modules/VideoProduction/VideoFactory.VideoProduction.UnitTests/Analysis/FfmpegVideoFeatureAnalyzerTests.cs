@@ -10,13 +10,30 @@ namespace VideoFactory.VideoProduction.UnitTests.Analysis;
 public sealed class FfmpegVideoFeatureAnalyzerTests
 {
     [Fact]
+    public async Task SharpnessUsesSpatialBlurRatherThanTemporalMotion()
+    {
+        var segment = new AllowedSegment(SegmentId.New(), new SourceMapping(ArtifactId.New(), new(0, 2_000_000), ArtifactId.New(), new(0, 2_000_000)));
+        var request = new VideoFeatureAnalysisRequest("master.mp4", [segment]);
+        var sharp = await new FfmpegVideoFeatureAnalyzer(new CapturingRunner(
+            "lavfi.signalstats.YAVG=128 lavfi.signalstats.YDIF=0\nblur mean: 2.000000"), "ffmpeg", TimeSpan.FromSeconds(5), 50000)
+            .AnalyzeAsync(request, CancellationToken.None);
+        var blurred = await new FfmpegVideoFeatureAnalyzer(new CapturingRunner(
+            "lavfi.signalstats.YAVG=128 lavfi.signalstats.YDIF=32\nblur mean: 10.000000"), "ffmpeg", TimeSpan.FromSeconds(5), 50000)
+            .AnalyzeAsync(request, CancellationToken.None);
+        Assert.Equal(0.333333m, Assert.Single(sharp.Features).Sharpness);
+        Assert.Equal(0.090909m, Assert.Single(blurred.Features).Sharpness);
+        Assert.Equal(0m, sharp.Features[0].Motion);
+        Assert.Equal(1m, blurred.Features[0].Motion);
+    }
+
+    [Fact]
     public async Task ParsesFfmpegMetricsAndPassesSegmentAsSeparateArguments()
     {
         SegmentId segmentId = SegmentId.New();
         CapturingRunner runner = new(
             "[Parsed_metadata_1 @ 000] lavfi.signalstats.YAVG=128 lavfi.signalstats.YDIF=32 lavfi.signalstats.SATAVG=64\n" +
             "lavfi.astats.Overall.RMS_level=-12\n" +
-            "[Parsed_cropdetect_2 @ 000] crop=320:568:0:0");
+            "[Parsed_cropdetect_2 @ 000] crop=320:568:0:0\nblur mean: 1.000000");
         FfmpegVideoFeatureAnalyzer analyzer = new(runner, "ffmpeg", TimeSpan.FromSeconds(5), 50_000);
 
         VideoFeatureAnalysisResult result = await analyzer.AnalyzeAsync(

@@ -1,4 +1,7 @@
 using Microsoft.Data.Sqlite;
+using VideoFactory.VideoProduction.Application.Ai;
+using VideoFactory.VideoProduction.Application.Pipeline;
+using VideoFactory.VideoProduction.Application.Jobs.Cancellation;
 using VideoFactory.VideoProduction.Application.Jobs.CreateJob;
 using VideoFactory.VideoProduction.Application.Storage;
 using VideoFactory.VideoProduction.Domain.Identifiers;
@@ -11,6 +14,98 @@ namespace VideoFactory.VideoProduction.IntegrationTests.Queue;
 
 public sealed class SqliteJobWorkQueueTests
 {
+    [Theory]
+    [InlineData(AiFailureKind.AuthenticationRequired)]
+    [InlineData(AiFailureKind.QuotaExceeded)]
+    public async Task OwnerCanCancelWaitingJobWithoutAnotherStageCall(AiFailureKind reason)
+    {
+        await using var database = await TemporarySqliteDatabase.CreateAsync();
+        var created = await CreateJobAsync(database, 42);
+        var operations = new SqliteAiOperationStore(database.ConnectionString);
+        await operations.TryBeginAsync("cancel-wait", CancellationToken.None);
+        var denied = new AiReply(null, null, new(reason, "wait", "Wait indefinitely."));
+        await operations.CompleteAsync("cancel-wait", denied, CancellationToken.None);
+        var stages = new WaitingStage(denied with { Operation = new("cancel-wait", 1) });
+        var queue = new SqliteJobWorkQueue(database.ConnectionString);
+        var cancellations = new SqliteJobCancellationStore(database.ConnectionString);
+        var processor = new SequentialJobProcessor(queue, new SqliteJobStateStore(database.ConnectionString),
+            new SqliteStageAttemptStore(database.ConnectionString), stages, cancellationStore: cancellations, aiWaitStore: queue);
+        async Task<bool> Run() => await processor.ProcessNextAsync("worker", TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(10), 1, CancellationToken.None);
+        await Run();
+        using var coordinator = new JobCancellationCoordinator();
+        var cancel = new CancelJobUseCase(cancellations, coordinator);
+        Assert.IsType<JobCancellationResult.NoActiveJob>(await cancel.ExecuteAsync(43, CancellationToken.None));
+        Assert.IsType<JobCancellationResult.Requested>(await cancel.ExecuteAsync(42, CancellationToken.None));
+        Assert.True(await Run());
+        Assert.Equal(JobStatus.Cancelled, (await new SqliteJobStateStore(database.ConnectionString).GetAsync(created.JobId, CancellationToken.None))!.Progress.Status);
+        Assert.Equal(1, stages.Calls);
+        Assert.False(await Run());
+    }
+
+    [Fact]
+    public async Task ProcessorPersistsWaitWithoutConsumingStageRetryBudgetAndContinuesAfterAuthentication()
+    {
+        await using var database = await TemporarySqliteDatabase.CreateAsync();
+        var created = await CreateJobAsync(database);
+        var operations = new SqliteAiOperationStore(database.ConnectionString);
+        await operations.TryBeginAsync("processor-auth", CancellationToken.None);
+        var denied = new AiReply(null, null, new(AiFailureKind.AuthenticationRequired, "auth", "Login required."));
+        await operations.CompleteAsync("processor-auth", denied, CancellationToken.None);
+        var stages = new WaitingStage(denied with { Operation = new("processor-auth", 1) });
+        var queue = new SqliteJobWorkQueue(database.ConnectionString);
+        var attempts = new SqliteStageAttemptStore(database.ConnectionString);
+        var processor = new SequentialJobProcessor(queue, new SqliteJobStateStore(database.ConnectionString), attempts,
+            stages, aiWaitStore: queue);
+        async Task<bool> Run() => await processor.ProcessNextAsync("worker", TimeSpan.FromMinutes(1), TimeSpan.FromSeconds(10), 1, CancellationToken.None);
+        Assert.True(await Run());
+        Assert.False(await Run());
+        Assert.Equal(0, await attempts.CountCurrentVisitAttemptsAsync(created.JobId, ProductionStage.Preparation, CancellationToken.None));
+        Assert.True(await operations.ConfirmAuthenticationAsync("processor-auth", 1, CancellationToken.None));
+        Assert.True(await Run());
+        var job = await new SqliteJobStateStore(database.ConnectionString).GetAsync(created.JobId, CancellationToken.None);
+        Assert.Equal(ProductionStage.Analysis, job!.Progress.Stage);
+        Assert.Equal(JobStatus.Running, job.Progress.Status);
+        Assert.Equal(2, stages.Calls);
+    }
+
+    private sealed class WaitingStage(AiReply reply) : IJobStageExecutor
+    {
+        public int Calls { get; private set; }
+        public Task<StageExecutionResult> ExecuteAsync(JobCreationRecord job, CancellationToken cancellationToken) =>
+            Task.FromResult(++Calls == 1 ? StageExecutionResult.WaitingForAi(reply) : StageExecutionResult.Success());
+    }
+    [Fact]
+    public async Task AiWaitSurvivesRestartAndReleasesJobOnlyAtDueTime()
+    {
+        await using var database = await TemporarySqliteDatabase.CreateAsync();
+        var created = await CreateJobAsync(database);
+        var clock = new TestClock(new DateTimeOffset(2027, 1, 1, 0, 0, 0, TimeSpan.Zero));
+        var queue = new SqliteJobWorkQueue(database.ConnectionString, clock);
+        var job = await queue.TryClaimNextAsync("worker", TimeSpan.FromMinutes(1), CancellationToken.None);
+        IAiOperationStore operations = new SqliteAiOperationStore(database.ConnectionString);
+        await operations.TryBeginAsync("wait", CancellationToken.None);
+        await operations.CompleteAsync("wait", new(null, null,
+            new(AiFailureKind.QuotaExceeded, "quota", "Wait.", clock.Now.AddMinutes(15))), CancellationToken.None);
+        Assert.True(await queue.TryWaitAsync(created.JobId, job!.Progress.Stage, "worker", new("wait", 1), CancellationToken.None));
+        Assert.Equal(JobStatus.WaitingForAi, (await new SqliteJobStateStore(database.ConnectionString).GetAsync(created.JobId, CancellationToken.None))!.Progress.Status);
+        var reopened = new SqliteJobWorkQueue(database.ConnectionString, clock);
+        clock.Now = clock.Now.AddMinutes(14);
+        Assert.Null(await reopened.TryClaimNextAsync("new-worker", TimeSpan.FromMinutes(1), CancellationToken.None));
+        clock.Now = clock.Now.AddMinutes(1);
+        var resumed = await reopened.TryClaimNextAsync("new-worker", TimeSpan.FromMinutes(1), CancellationToken.None);
+        Assert.NotNull(resumed);
+        Assert.Equal(created.JobId, resumed.JobId);
+        Assert.Equal(job.Progress.Stage, resumed.Progress.Stage);
+        Assert.Equal(JobStatus.Running, resumed.Progress.Status);
+        Assert.Null(await queue.TryClaimNextAsync("competitor", TimeSpan.FromMinutes(1), CancellationToken.None));
+    }
+
+    private sealed class TestClock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
     [Fact]
     public async Task QueuedJobIsClaimedAndMarkedRunning()
     {
@@ -96,7 +191,7 @@ public sealed class SqliteJobWorkQueueTests
     }
 
     private static async Task<CreateJobResult.Succeeded> CreateJobAsync(
-        TemporarySqliteDatabase database)
+        TemporarySqliteDatabase database, long? telegramUserId = null)
     {
         ArtifactId artifactId = ArtifactId.New();
         SqliteArtifactStore artifactStore = new(database.ConnectionString);
@@ -118,7 +213,7 @@ public sealed class SqliteJobWorkQueueTests
             new CreateJobCommand(
                 artifactId,
                 "Сделай динамично",
-                new ProductionSettings(null, true, false)));
+                new ProductionSettings(null, true, false), telegramUserId));
         return Assert.IsType<CreateJobResult.Succeeded>(result);
     }
 }

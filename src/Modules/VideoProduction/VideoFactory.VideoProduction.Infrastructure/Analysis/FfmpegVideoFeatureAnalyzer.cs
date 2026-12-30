@@ -75,7 +75,7 @@ public sealed class FfmpegVideoFeatureAnalyzer : IVideoFeatureAnalyzer
             "-ss", startSeconds.ToString(CultureInfo.InvariantCulture),
             "-t", durationSeconds.ToString(CultureInfo.InvariantCulture),
             "-i", filePath,
-            "-vf", "signalstats,metadata=print,cropdetect=limit=24:round=2:reset=1",
+            "-vf", "signalstats,metadata=print,blurdetect,cropdetect=limit=24:round=2:reset=1",
             "-af", "astats=metadata=1:reset=1,ametadata=print",
             "-f", "null", "-"
         ];
@@ -97,18 +97,18 @@ public sealed class FfmpegVideoFeatureAnalyzer : IVideoFeatureAnalyzer
         decimal composition = crop.Success
             ? Math.Clamp(1m - Math.Abs(decimal.Parse(crop.Groups["x"].Value, CultureInfo.InvariantCulture)) / 1_000m, 0m, 1m)
             : 0.5m;
-        decimal sharpness = Normalize(metrics.GetValueOrDefault("YDIF"), 0m, 64m);
+        decimal? sharpness = SpatialSharpness.Read(diagnostics);
         decimal motion = Normalize(metrics.GetValueOrDefault("YDIF"), 0m, 32m);
         decimal exposure = 1m - Math.Abs(Normalize(metrics.GetValueOrDefault("YAVG"), 0m, 255m) - 0.5m) * 2m;
         decimal audioEnergy = Normalize(metrics.GetValueOrDefault("RMS_LEVEL"), -60m, 0m);
         return new SegmentAnalysisFeatures(
             segmentId,
             0m,
-            sharpness,
+            sharpness ?? 0.5m,
             Math.Clamp(composition * (0.5m + exposure * 0.5m), 0m, 1m),
             motion,
             audioEnergy,
-            metrics.Count == 0 ? 0.1m : 0.8m);
+            sharpness.HasValue && metrics.ContainsKey("YDIF") && metrics.ContainsKey("YAVG") ? 0.8m : 0m);
     }
 
     private static decimal Normalize(decimal value, decimal minimum, decimal maximum) =>

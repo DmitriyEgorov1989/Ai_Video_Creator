@@ -43,8 +43,8 @@ public sealed class FfmpegAnalysisFeatureExtractor : IAnalysisFeatureExtractor
             new ProcessStartRequest(
                 executablePath,
                 [
-                    "-v", "warning", "-ss", start, "-t", duration, "-i", request.FilePath,
-                    "-vf", "signalstats,metadata=print", "-af", "astats=metadata=1,ametadata=print",
+                    "-nostdin", "-v", "info", "-ss", start, "-t", duration, "-i", request.FilePath,
+                    "-vf", "signalstats,metadata=print,blurdetect", "-af", "astats=metadata=1,ametadata=print",
                     "-f", "null", "-"
                 ],
                 timeout,
@@ -76,16 +76,16 @@ public sealed class FfmpegAnalysisFeatureExtractor : IAnalysisFeatureExtractor
         decimal rms = Get(values, "RMS_LEVEL");
         decimal exposure = Math.Clamp(1m - Math.Abs(yavg - 128m) / 128m, 0m, 1m);
         decimal motion = Math.Clamp(ydiff / 64m, 0m, 1m);
-        decimal sharpness = Math.Clamp(ydiff / 32m, 0m, 1m);
+        decimal? sharpness = SpatialSharpness.Read(result.StandardError);
         decimal audioEnergy = Math.Clamp((rms + 60m) / 60m, 0m, 1m);
 
         return new SegmentQualityFeatures(
             motion,
-            sharpness,
+            sharpness ?? 0.5m,
             exposure,
             audioEnergy,
             true,
-            []);
+            sharpness.HasValue ? [] : ["sharpness-unavailable"]);
     }
 
     private static decimal Get(IReadOnlyDictionary<string, decimal> values, string key) =>

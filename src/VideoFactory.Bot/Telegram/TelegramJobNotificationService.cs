@@ -60,6 +60,7 @@ public sealed class TelegramJobNotificationService
         bool final = job.Progress.Status is JobStatus.Completed or JobStatus.Failed or JobStatus.Cancelled;
         Guid key = eventRecord.JobId.Value;
         if (!final
+            && eventRecord.EventType != "job.waiting_for_ai"
             && lastSent.TryGetValue(key, out DateTimeOffset sentAt)
             && now - sentAt < TimeSpan.FromSeconds(options.ProgressMessageIntervalSeconds))
         {
@@ -88,6 +89,8 @@ public sealed class TelegramJobNotificationService
                 _ => null
             },
             "job.awaiting_confirmation" => "Для продолжения требуется подтверждение дополнительной стоимости.",
+            "job.waiting_for_ai" when progress.Status == JobStatus.WaitingForAi =>
+                "Задание сохранено. Обработка приостановлена до восстановления квоты или авторизации AI-провайдера.",
             "job.completed" => "Готово. Ролик отправлен.",
             "job.failed" => CreateFailureMessage(eventRecord),
             "job.cancelled" => "Обработка задания отменена. Готовый файл не опубликован.",
