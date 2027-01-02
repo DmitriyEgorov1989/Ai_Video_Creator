@@ -16,6 +16,7 @@ RUN dotnet publish src/VideoFactory.Bot/VideoFactory.Bot.csproj \
 FROM dotnet-build AS dotnet-tests
 COPY tests/ tests/
 COPY contracts/ contracts/
+COPY scripts/style-reference-cv-worker.py scripts/
 COPY Ai_Video_Creator.slnx ./
 ENTRYPOINT ["dotnet", "test", "tests/VideoFactory.Bot.Tests", "--filter", "FullyQualifiedName~RenderHostProcessAdapterTests"]
 

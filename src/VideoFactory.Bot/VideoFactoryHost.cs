@@ -51,6 +51,9 @@ public static class VideoFactoryHost
     {
         ArgumentNullException.ThrowIfNull(args);
 
+        if (args.Length > 0 && args[0].StartsWith("codex-", StringComparison.Ordinal))
+            return await Authentication.CodexAuthCommands.RunAsync(args, cancellationToken);
+
         bool diagnosticMode = args is ["diagnose"];
         bool cleanupMode = args.Length > 0 && args[0] == "cleanup";
         bool acceptanceMode = args.Length > 0 && args[0] == "acceptance-evidence";
@@ -189,6 +192,8 @@ public static class VideoFactoryHost
             DotEnvLoader.Add(builder.Configuration, dotEnvPath);
         }
         ConfigureLogging(builder);
+        Authentication.CodexHostServices.AddCodexAuthentication(builder.Services, builder.Configuration,
+            Path.GetFullPath(builder.Configuration["Paths:WorkspaceRoot"] ?? builder.Environment.ContentRootPath, builder.Environment.ContentRootPath));
         builder.Services.AddVideoFactoryConfiguration(
             builder.Configuration,
             validateOnStart: !diagnosticMode && !cleanupMode && !acceptanceMode && !reconciliationMode && !completionMode && !renderResumeMode && !profileRefreshMode);

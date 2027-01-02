@@ -9,6 +9,78 @@ namespace VideoFactory.Bot.Tests;
 public sealed class StartupCommandTests
 {
     [Fact]
+    public async Task CodexRelayCarriesOneBoundedMessageOverChildStdio()
+    {
+        string root = Directory.CreateTempSubdirectory("codex-relay-").FullName;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var http = new HttpClient();
+        using var auth = new VideoFactory.VideoProduction.Infrastructure.Ai.Codex.ChatGptAuthorization(http, root);
+        Task server = VideoFactory.VideoProduction.Infrastructure.Ai.Codex.CodexAuthChannel.RunServerAsync(root, auth, stop.Token);
+        var start = new System.Diagnostics.ProcessStartInfo("dotnet")
+        { UseShellExecute = false, RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true };
+        foreach (string argument in new[] { typeof(VideoFactoryHost).Assembly.Location, "codex-auth-relay", "--Codex:SessionDirectory=" + root })
+            start.ArgumentList.Add(argument);
+        using var process = new System.Diagnostics.Process { StartInfo = start };
+        try
+        {
+            process.Start();
+            Task<string> errors = process.StandardError.ReadToEndAsync(stop.Token);
+            await VideoFactory.VideoProduction.Infrastructure.Ai.Codex.CodexAuthChannel.WriteAsync(process.StandardInput.BaseStream,
+                new VideoFactory.VideoProduction.Infrastructure.Ai.Codex.CodexAuthRequest("status"), stop.Token);
+            process.StandardInput.Close();
+            var response = await VideoFactory.VideoProduction.Infrastructure.Ai.Codex.CodexAuthChannel
+                .ReadAsync<VideoFactory.VideoProduction.Infrastructure.Ai.Codex.CodexAuthResponse>(process.StandardOutput.BaseStream, stop.Token);
+            Assert.Equal(VideoFactory.VideoProduction.Application.Ai.ChatGptSessionState.LoginRequired, response.Status!.State);
+            await process.WaitForExitAsync(stop.Token);
+            Assert.Equal(0, process.ExitCode);
+            Assert.Empty(await errors);
+        }
+        finally
+        {
+            if (!process.HasExited) { process.Kill(true); await process.WaitForExitAsync(); }
+            await stop.CancelAsync(); await server; Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public async Task CodexAuthHostStartsWithoutApiKeyOrTelegramAndStopsOnCancellation()
+    {
+        string root = Directory.CreateTempSubdirectory("codex-auth-host-").FullName;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        Task<int> host = VideoFactoryHost.RunAsync(["codex-auth-host", "--Codex:SessionDirectory=" + root], stop.Token);
+        try
+        {
+            var status = await VideoFactory.VideoProduction.Infrastructure.Ai.Codex.CodexAuthChannel.SendAsync(root, new("status"), stop.Token);
+            Assert.Equal(VideoFactory.VideoProduction.Application.Ai.ChatGptSessionState.LoginRequired, status.Status!.State);
+        }
+        finally { await stop.CancelAsync(); await host; Directory.Delete(root, true); }
+    }
+
+    [Theory]
+    [InlineData("codex-login", "--token=forbidden")]
+    [InlineData("codex-status", "--container=bad/name")]
+    [InlineData("codex-logout", "--operation-key=untrusted")]
+    [InlineData("codex-auth-relay", "--container=recursive")]
+    public async Task CodexCommandsRejectUnknownAndUnsafeArguments(string command, string argument) =>
+        Assert.Equal(2, await VideoFactoryHost.RunAsync([command, argument]));
+
+    [Fact]
+    public async Task CodexStatusAndLogoutOperateOnLiveHostWithoutTelegramConfiguration()
+    {
+        string root = Directory.CreateTempSubdirectory("codex-host-cli-").FullName;
+        using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(15));
+        using var http = new HttpClient();
+        using var auth = new VideoFactory.VideoProduction.Infrastructure.Ai.Codex.ChatGptAuthorization(http, root);
+        Task server = VideoFactory.VideoProduction.Infrastructure.Ai.Codex.CodexAuthChannel.RunServerAsync(root, auth, stop.Token);
+        try
+        {
+            Assert.Equal(0, await VideoFactoryHost.RunAsync(["codex-status", "--Codex:SessionDirectory=" + root], stop.Token));
+            Assert.Equal(0, await VideoFactoryHost.RunAsync(["codex-logout", "--Codex:SessionDirectory=" + root], stop.Token));
+        }
+        finally { await stop.CancelAsync(); await server; Directory.Delete(root, true); }
+    }
+
+    [Fact]
     public async Task ProfileApprovalRejectsMissingDuplicateAndUnknownArguments()
     {
         string[] required = ["style-profile-approve", $"--revision={Guid.NewGuid()}", $"--session={Guid.NewGuid()}",

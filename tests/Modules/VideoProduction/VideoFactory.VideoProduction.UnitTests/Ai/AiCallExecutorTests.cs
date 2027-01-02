@@ -5,6 +5,25 @@ namespace VideoFactory.VideoProduction.UnitTests.Ai;
 
 public sealed class AiCallExecutorTests
 {
+    [Theory]
+    [InlineData("codex.authentication_required")]
+    [InlineData("unauthorized")]
+    [InlineData("codex.httpConnectionFailed.401")]
+    public async Task AuthenticationWaitIsBoundToPersistedAttemptByTrustedExecutor(string code)
+    {
+        var store = new MemoryOperations();
+        var recovery = new Recovery(store);
+        var provider = new FakeProvider("codex", AiBillingKind.ChatGptPlan)
+            { Failure = new(AiFailureKind.AuthenticationRequired, code, "Login required.") };
+        var executor = new AiCallExecutor([provider], store, authenticationRecovery: recovery);
+        var result = await executor.ExecuteAsync(Request(), new(new("codex", "model")), Valid, CancellationToken.None);
+        Assert.Equal(result.Operation, Assert.Single(recovery.Waiting));
+        Assert.Equal(1, recovery.Waiting[0].AttemptNumber);
+        await executor.ExecuteAsync(Request(), new(new("codex", "model")), Valid, CancellationToken.None);
+        Assert.Equal(2, recovery.Waiting.Count);
+        Assert.Equal(1, provider.Calls);
+    }
+
     [Fact]
     public async Task CachedResponseMustPassCurrentApplicationValidationWithoutAnotherCall()
     {
@@ -108,6 +127,18 @@ public sealed class AiCallExecutorTests
         {
             items[key] = new(key, AiOperationStatus.Completed, reply);
             return Task.CompletedTask;
+        }
+    }
+
+    private sealed class Recovery(MemoryOperations operations) : IChatGptAuthenticationRecovery
+    {
+        public List<AiOperationReference> Waiting { get; } = [];
+        public async Task<bool> TrackWaitAsync(AiOperationReference operation, CancellationToken token)
+        {
+            var stored = await operations.TryBeginAsync(operation.Key, token);
+            Assert.Equal(AiOperationStatus.Completed, stored!.Status);
+            Waiting.Add(operation);
+            return true;
         }
     }
 }

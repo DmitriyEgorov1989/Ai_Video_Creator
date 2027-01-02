@@ -11,13 +11,15 @@ public sealed class CodexAppServerProvider : IAiProvider
 {
     private readonly ICodexSessionFactory sessions;
     private readonly TimeSpan timeout;
+    private readonly IChatGptAuthorization? authorization;
 
-    /// <summary>Создаёт адаптер; sessions не допускает null, timeout = null задаёт предел 120 секунд на полный обмен.</summary>
-    public CodexAppServerProvider(ICodexSessionFactory sessions, TimeSpan? timeout = null)
+    /// <summary>Создаёт адаптер; sessions не допускает null, timeout = null задаёт предел 120 секунд на полный обмен; authorization = null оставляет получение токена фабрике.</summary>
+    public CodexAppServerProvider(ICodexSessionFactory sessions, TimeSpan? timeout = null, IChatGptAuthorization? authorization = null)
     {
         ArgumentNullException.ThrowIfNull(sessions);
         this.sessions = sessions;
         this.timeout = timeout ?? TimeSpan.FromSeconds(120);
+        this.authorization = authorization;
         if (this.timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
     }
     /// <inheritdoc />
@@ -47,6 +49,13 @@ public sealed class CodexAppServerProvider : IAiProvider
 
     private async Task<AiReply> ExecuteCoreAsync(AiRequest request, string model, CancellationToken cancellationToken)
     {
+        if (authorization is not null && await authorization.GetAccessTokenAsync(cancellationToken) is null)
+        {
+            var status = await authorization.GetStatusAsync(cancellationToken);
+            return status.State == ChatGptSessionState.TemporarilyUnavailable
+                ? Failure(AiFailureKind.Unavailable, status.ErrorCode ?? "oauth.refresh_unavailable")
+                : Failure(AiFailureKind.AuthenticationRequired, "codex.authentication_required");
+        }
         await using var session = await sessions.OpenAsync(request, cancellationToken);
         if (session is null) return Failure(AiFailureKind.AuthenticationRequired, "codex.authentication_required");
         if (session.ImagePaths.Count != request.Images.Length) return Failure(AiFailureKind.Permanent, "codex.image_count_mismatch");

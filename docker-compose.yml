@@ -15,6 +15,7 @@ services:
     environment:
       Paths__WorkspaceRoot: /workspace
       Storage__DataRoot: data
+      Codex__SessionDirectory: /credentials/codex-auth
       Whisper__PythonPath: /opt/venv/bin/python
       Whisper__WorkerPath: /opt/video-factory/scripts/whisper-worker.py
       Remotion__NodePath: /usr/local/bin/node

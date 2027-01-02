@@ -12,12 +12,15 @@ public sealed class AiCallExecutor
     private readonly SemaphoreSlim capacity = new(1, 1);
     private readonly TimeSpan timeout;
     private readonly TimeProvider timeProvider;
+    private readonly IChatGptAuthenticationRecovery? authenticationRecovery;
     /// <summary>Создаёт исполнитель; провайдеры и хранилище не допускают null.</summary>
     /// <param name="providers">Зарегистрированные адаптеры.</param>
     /// <param name="operations">Устойчивое хранилище истории операций.</param>
     /// <param name="timeout">Общий предел времени одного запуска; null означает 120 секунд.</param>
     /// <param name="timeProvider">Часы проверки срока ожидания; null означает системные часы.</param>
-    public AiCallExecutor(IEnumerable<IAiProvider> providers, IAiOperationStore operations, TimeSpan? timeout = null, TimeProvider? timeProvider = null)
+    /// <param name="authenticationRecovery">Привязка ожидания Codex к проверенной регистрации; null отключает автоматическое подтверждение после входа.</param>
+    public AiCallExecutor(IEnumerable<IAiProvider> providers, IAiOperationStore operations, TimeSpan? timeout = null, TimeProvider? timeProvider = null,
+        IChatGptAuthenticationRecovery? authenticationRecovery = null)
     {
         ArgumentNullException.ThrowIfNull(providers);
         ArgumentNullException.ThrowIfNull(operations);
@@ -25,6 +28,7 @@ public sealed class AiCallExecutor
         this.operations = operations;
         this.timeout = timeout ?? TimeSpan.FromSeconds(120);
         this.timeProvider = timeProvider ?? TimeProvider.System;
+        this.authenticationRecovery = authenticationRecovery;
         if (this.timeout <= TimeSpan.Zero) throw new ArgumentOutOfRangeException(nameof(timeout));
     }
 
@@ -54,9 +58,12 @@ public sealed class AiCallExecutor
                 if (await operations.TryResumeAsync(key, existing.AttemptNumber, timeProvider.GetUtcNow(), cancellationToken))
                     attemptNumber = existing.AttemptNumber + 1;
                 else
+                {
+                    await TrackAuthenticationWaitAsync(existing.Reply, new(key, existing.AttemptNumber), route, cancellationToken);
                     return (existing.Status == AiOperationStatus.Completed && existing.Reply is { } reply
                         ? Validate(reply, validate) : Failure(AiFailureKind.UnknownOutcome, "ai.outcome_unknown", "The previous operation may have executed; automatic replay is blocked."))
                         with { Operation = new(key, existing.AttemptNumber) };
+                }
             }
             AiReply result;
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -80,9 +87,18 @@ public sealed class AiCallExecutor
             }
             using var persistence = new CancellationTokenSource(TimeSpan.FromSeconds(5));
             await operations.CompleteAttemptAsync(key, attemptNumber, result, persistence.Token);
+            await TrackAuthenticationWaitAsync(result, new(key, attemptNumber), route, persistence.Token);
             return result with { Operation = new(key, attemptNumber) };
         }
         finally { capacity.Release(); }
+    }
+
+    private async Task TrackAuthenticationWaitAsync(AiReply? reply, AiOperationReference operation, AiRoute route, CancellationToken token)
+    {
+        if (authenticationRecovery is not null && reply?.Failure is { Kind: AiFailureKind.AuthenticationRequired }
+            && (route.Primary.Provider.Equals("codex", StringComparison.OrdinalIgnoreCase)
+                || route.Fallback?.Provider.Equals("codex", StringComparison.OrdinalIgnoreCase) == true))
+            await authenticationRecovery.TrackWaitAsync(operation, token);
     }
 
     private static AiReply Failure(AiFailureKind kind, string code, string message) => new(null, null, new(kind, code, message));
